@@ -1160,7 +1160,7 @@ func (e *EditorUI) refreshCleanPreview(gen uint64) {
 }
 
 func (e *EditorUI) handleDetectCorners() {
-	if !e.imageLoaded || e.cropSkipped || e.isBusy() {
+	if !e.imageLoaded || e.cropSkipped || e.canRecrop || e.cornerCount >= 4 || e.isBusy() {
 		return
 	}
 	gen := e.transitionGen
@@ -1335,7 +1335,7 @@ func (e *EditorUI) syncDiscResponse(res *ProcessResult) {
 			e.discInitialRadius = res.DiscRadius
 		}
 	}
-	if res.HistoryFeatherSize > 0 {
+	if res.HasHistoryFeatherSize {
 		e.featherSize = res.HistoryFeatherSize
 	}
 	if res.Preview != "" {
@@ -1531,9 +1531,17 @@ func (e *EditorUI) applyAddLine(start, end image.Point) {
 						e.loading = false
 						e.loadingMessage = ""
 						if pErr != nil {
+							if len(e.lines) == 4 {
+								e.lines = e.lines[:3]
+							}
+							e.lineDragKind = "none"
 							e.showError(pErr)
 							return
 						}
+						e.lines = nil
+						e.lineDragKind = "none"
+						e.lineStartImg = nil
+						e.lineHandleDrag = nil
 						e.linesProcessed = true
 						e.canRecrop = true
 						e.unsavedChanges = true
@@ -1869,6 +1877,15 @@ func (e *EditorUI) handleHistory(redo bool) {
 				return
 			}
 			e.cropSkipped = res.CropSkipped
+			e.normalRect = nil
+			e.normalDragKind = "none"
+			e.normalDragPending = false
+			e.normalHandleDrag = ""
+			e.normalMoveDrag = nil
+			e.lines = nil
+			e.lineDragKind = "none"
+			e.lineStartImg = nil
+			e.lineHandleDrag = nil
 			if res.Uncropped {
 				e.canRecrop = false
 				e.discActive = false
@@ -1877,6 +1894,11 @@ func (e *EditorUI) handleHistory(redo bool) {
 				e.discRadius = 0
 				e.discRotation = 0
 				e.linesProcessed = false
+				e.clearTouchupState()
+				e.clearAdjustmentSelection()
+				e.useStraightEdgeTool = false
+				e.useDustRemovalTool = false
+				e.useDescreenTool = false
 				if e.mode == "corner" {
 					e.detectedCornerPts = append([]image.Point(nil), res.Corners...)
 					e.cornersDetected = len(e.detectedCornerPts) > 0
@@ -1885,12 +1907,24 @@ func (e *EditorUI) handleHistory(redo bool) {
 				}
 			} else {
 				e.canRecrop = true
+				if e.mode == "corner" {
+					e.detectedCornerPts = nil
+					e.selectedCornerPts = nil
+					e.cornersDetected = false
+					if res.CropSkipped {
+						e.cornerCount = 0
+					} else {
+						e.cornerCount = 4
+					}
+				} else if e.mode == "line" {
+					e.linesProcessed = !res.CropSkipped
+				}
 			}
 			if res.HistoryDiscSettings != nil {
 				e.settings.DiscCenterCutout = res.HistoryDiscSettings.CenterCutout
 				e.settings.DiscCutoutPercent = res.HistoryDiscSettings.CutoutPercent
 			}
-			if res.HistoryFeatherSize > 0 {
+			if res.HasHistoryFeatherSize {
 				e.featherSize = res.HistoryFeatherSize
 			}
 			if res.DiscRadius > 0 {

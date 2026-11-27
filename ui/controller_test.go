@@ -16,6 +16,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -1887,6 +1888,201 @@ func TestExecuteRecropPreservesMetadataUpdatesCornerParamsAndResetsCache(t *test
 	}
 	if ui.mainViewport.PresentedSource != "" || ui.mainViewport.activeEntry != nil {
 		t.Fatalf("executeRecrop did not reset mainViewport cache: presented=%q activeEntry=%v", ui.mainViewport.PresentedSource, ui.mainViewport.activeEntry != nil)
+	}
+}
+
+type lockstepStubBackend struct {
+	*stubBackend
+	detectCalls     int
+	drawDiscCalls   int
+	processLineErr  error
+	processLineHits int
+	undoRes         *ProcessResult
+	redoRes         *ProcessResult
+}
+
+func (l *lockstepStubBackend) DetectCorners(req CornerDetectRequest) (*ProcessResult, error) {
+	l.detectCalls++
+	return l.stubBackend.DetectCorners(req)
+}
+
+func (l *lockstepStubBackend) DrawDisc(req DiscDrawRequest) (*ProcessResult, error) {
+	l.drawDiscCalls++
+	return l.stubBackend.DrawDisc(req)
+}
+
+func (l *lockstepStubBackend) ProcessLines() (*ProcessResult, error) {
+	l.processLineHits++
+	if l.processLineErr != nil {
+		return nil, l.processLineErr
+	}
+	return l.stubBackend.ProcessLines()
+}
+
+func (l *lockstepStubBackend) Undo() (*ProcessResult, error) {
+	if l.undoRes != nil {
+		return l.undoRes, nil
+	}
+	return l.stubBackend.Undo()
+}
+
+func (l *lockstepStubBackend) Redo() (*ProcessResult, error) {
+	if l.redoRes != nil {
+		return l.redoRes, nil
+	}
+	return l.stubBackend.Redo()
+}
+
+func TestCornerDetectBlockedPostWarpAndHistoryPhaseLockstep(t *testing.T) {
+	sb := newStubBackend()
+	lb := &lockstepStubBackend{stubBackend: sb}
+	ui := NewEditorUI(lb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "lockstep_ui.png", 240, 180)
+	ui.LoadFile(scan)
+
+	// Post-warp Corner: handleDetectCorners must be blocked.
+	ui.canRecrop = true
+	ui.cornerCount = 4
+	callsBefore := lb.detectCalls
+	ui.handleDetectCorners()
+	if lb.detectCalls != callsBefore {
+		t.Fatalf("expected DetectCorners blocked post-warp, got %d new calls", lb.detectCalls-callsBefore)
+	}
+
+	// Enable post-crop tools then Undo back to pre-crop: all post-crop tools must clear.
+	ui.useTouchupTool = true
+	ui.useStraightEdgeTool = true
+	ui.useDustRemovalTool = true
+	ui.useDescreenTool = true
+	ui.adjustmentSelectionActive = true
+	ui.adjustmentRect = &rectI{X1: 5, Y1: 5, X2: 50, Y2: 50}
+	ui.featherSize = 25
+	lb.undoRes = &ProcessResult{
+		Changed:               true,
+		Uncropped:             true,
+		Preview:               ui.preview,
+		Width:                 240,
+		Height:                180,
+		HasHistoryFeatherSize: true,
+		HistoryFeatherSize:    0,
+		SelectedCorners:       []image.Point{{10, 10}, {20, 10}, {20, 20}},
+	}
+	ui.Undo()
+	if ui.useTouchupTool || ui.useStraightEdgeTool || ui.useDustRemovalTool || ui.useDescreenTool || ui.adjustmentSelectionActive || ui.adjustmentRect != nil {
+		t.Fatal("Undo to pre-crop left post-crop tools active")
+	}
+	if ui.featherSize != 0 {
+		t.Fatalf("Undo did not restore HistoryFeatherSize=0, got %d", ui.featherSize)
+	}
+
+	// Redo back to post-crop in Corner mode: cornerCount=4 and detectedCornerPts=nil.
+	lb.redoRes = &ProcessResult{
+		Changed:   true,
+		Uncropped: false,
+		Preview:   ui.preview,
+		Width:     100,
+		Height:    80,
+	}
+	ui.Redo()
+	if ui.cornerCount != 4 || ui.cornersDetected || len(ui.detectedCornerPts) != 0 || len(ui.selectedCornerPts) != 0 {
+		t.Fatalf("Redo in Corner mode left pre-crop overlay: count=%d detected=%v pts=%d sel=%d",
+			ui.cornerCount, ui.cornersDetected, len(ui.detectedCornerPts), len(ui.selectedCornerPts))
+	}
+
+	// Line mode: ProcessLines clears ui.lines, failed 4th line pops to 3 lines, Undo/Redo keep linesProcessed & lines in lockstep.
+	ui.SwitchMode("line")
+	lb.processLineErr = fmt.Errorf("parallel lines")
+	for i := 0; i < 4; i++ {
+		ui.applyAddLine(image.Pt(10, 10+i*10), image.Pt(100, 10+i*10))
+	}
+	if len(ui.lines) != 3 {
+		t.Fatalf("failed 4th line left %d lines in UI, want 3", len(ui.lines))
+	}
+	lb.processLineErr = nil
+	ui.applyAddLine(image.Pt(10, 10), image.Pt(10, 100))
+	if !ui.linesProcessed || len(ui.lines) != 0 {
+		t.Fatalf("ProcessLines success did not clear ui.lines or set linesProcessed: processed=%v lines=%d", ui.linesProcessed, len(ui.lines))
+	}
+	ui.Undo()
+	if ui.linesProcessed || len(ui.lines) != 0 {
+		t.Fatalf("Undo in Line mode did not clear linesProcessed/lines: processed=%v lines=%d", ui.linesProcessed, len(ui.lines))
+	}
+	ui.Redo()
+	if !ui.linesProcessed || len(ui.lines) != 0 {
+		t.Fatalf("Redo in Line mode did not set linesProcessed=true: processed=%v lines=%d", ui.linesProcessed, len(ui.lines))
+	}
+}
+
+func TestSkipCropBlocksCanvasCropGesturesAcrossAllModes(t *testing.T) {
+	sb := newStubBackend()
+	lb := &lockstepStubBackend{stubBackend: sb}
+	ui := NewEditorUI(lb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "skip_blocks.png", 240, 180)
+	ui.LoadFile(scan)
+
+	var ops op.Ops
+	info := viewportLayoutInfo{
+		StageX:      0,
+		StageY:      0,
+		StageWidth:  240,
+		StageHeight: 180,
+		StageDims:   image.Pt(240, 180),
+		ViewportW:   240,
+		ViewportH:   180,
+	}
+	drag := func(p1, p2 f32.Point) {
+		ops.Reset()
+		gtx := layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Now: time.Now()}
+		ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Press, Buttons: pointer.ButtonPrimary, Position: p1})
+		ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Drag, Buttons: pointer.ButtonPrimary, Position: p2})
+		ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Release, Position: p2})
+	}
+
+	// Disc mode after SkipCrop: drag does NOT DrawDisc.
+	ui.SwitchMode("disc")
+	ui.SkipCrop()
+	discBefore := lb.drawDiscCalls
+	drag(f32.Pt(60, 60), f32.Pt(120, 60))
+	if lb.drawDiscCalls != discBefore || ui.discActive {
+		t.Fatalf("disc drag fired after SkipCrop: calls=%d active=%v", lb.drawDiscCalls, ui.discActive)
+	}
+
+	// Line mode after SkipCrop: drag does NOT add lines.
+	ui.SwitchMode("line")
+	ui.SkipCrop()
+	drag(f32.Pt(10, 10), f32.Pt(100, 10))
+	if len(ui.lines) != 0 {
+		t.Fatalf("line drag added %d lines after SkipCrop", len(ui.lines))
+	}
+
+	// Normal mode after SkipCrop: drag does NOT create normalRect, Enter does NOT crop.
+	ui.SwitchMode("normal")
+	ui.SkipCrop()
+	drag(f32.Pt(10, 10), f32.Pt(100, 100))
+	if ui.normalRect != nil {
+		t.Fatalf("normal drag created rect after SkipCrop: %+v", ui.normalRect)
+	}
+	ui.normalRect = &rectI{X1: 10, Y1: 10, X2: 50, Y2: 50}
+	ui.handleEditorKeyDown(key.Event{Name: key.NameEnter, State: key.Press})
+	if ui.realImageDims != image.Pt(240, 180) {
+		t.Fatalf("Enter in Normal mode cropped after SkipCrop")
+	}
+
+	// Corner mode after SkipCrop: Ctrl+click does NOT select corner.
+	ui.SwitchMode("corner")
+	ui.SkipCrop()
+	ops.Reset()
+	gtx := layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Now: time.Now()}
+	ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Press, Buttons: pointer.ButtonPrimary, Modifiers: key.ModCtrl, Position: f32.Pt(30, 30)})
+	ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Release, Modifiers: key.ModCtrl, Position: f32.Pt(30, 30)})
+	if ui.cornerCount != 0 || len(ui.selectedCornerPts) != 0 {
+		t.Fatalf("corner click selected point after SkipCrop: count=%d", ui.cornerCount)
 	}
 }
 

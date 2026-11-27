@@ -483,13 +483,14 @@ func (e *EditorUI) layoutActionButtons(gtx layout.Context) layout.Dimensions {
 	var rows []layout.FlexChild
 
 	if e.mode == "corner" {
-		if e.btnPrimaryAction.Clicked(gtx) && e.imageLoaded && !busy && !e.cropSkipped {
+		canDetect := e.imageLoaded && !busy && !e.cropSkipped && !e.canRecrop && e.cornerCount < 4
+		if e.btnPrimaryAction.Clicked(gtx) && canDetect {
 			e.handleDetectCorners()
 		}
 		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return e.tooltips.Wrap(gtx, "btn_detect", "Detect candidate corners in the scan", func(gtx layout.Context) layout.Dimensions {
 				st := defaultButtonStyle(btnPrimary, "Detect")
-				st.Enabled = e.imageLoaded && !busy && !e.cropSkipped
+				st.Enabled = canDetect
 				return layoutButton(gtx, e.th, &e.btnPrimaryAction, st)
 			})
 		}))

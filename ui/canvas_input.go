@@ -311,7 +311,7 @@ func (e *EditorUI) resolveCanvasCursor(gtx layout.Context) pointer.Cursor {
 				return pointer.CursorAllScroll
 			}
 		}
-		if e.mode == "normal" && !e.useTouchupTool && !e.adjustmentToolReady() && e.normalRect != nil {
+		if e.mode == "normal" && !e.useTouchupTool && !e.cropSkipped && !e.adjustmentToolReady() && e.normalRect != nil {
 			if h := hitTestRectHandle(e.normalRect, dp, info, e.realImageDims, cornerRad, edgeHalf); h != "" {
 				return cursorForRectHandle(h)
 			}
@@ -320,7 +320,7 @@ func (e *EditorUI) resolveCanvasCursor(gtx layout.Context) pointer.Cursor {
 				return pointer.CursorAllScroll
 			}
 		}
-		if e.mode == "line" && !e.useTouchupTool && !e.linesProcessed {
+		if e.mode == "line" && !e.useTouchupTool && !e.linesProcessed && !e.cropSkipped {
 			if lh := hitTestLineHandle(e.lines, dp, info, e.realImageDims, cornerRad); lh != nil {
 				return pointer.CursorAllScroll
 			}
@@ -412,7 +412,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 				return
 			}
 		}
-		if e.mode == "normal" && !e.useTouchupTool && !e.adjustmentToolReady() && e.normalRect != nil {
+		if e.mode == "normal" && !e.useTouchupTool && !e.cropSkipped && !e.adjustmentToolReady() && e.normalRect != nil {
 			if h := hitTestRectHandle(e.normalRect, dispPos, info, e.realImageDims, cornerRad, edgeHalf); h != "" {
 				gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
 				e.normalHandleDrag = h
@@ -423,7 +423,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 				return
 			}
 		}
-		if e.mode == "line" && !e.useTouchupTool && !e.linesProcessed {
+		if e.mode == "line" && !e.useTouchupTool && !e.linesProcessed && !e.cropSkipped {
 			if lh := hitTestLineHandle(e.lines, dispPos, info, e.realImageDims, cornerRad); lh != nil {
 				gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
 				e.lineHandleDrag = lh
@@ -441,7 +441,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 				e.adjustmentDragKind = "draw"
 				e.adjustmentRect = nil
 				e.adjustmentDragPending = true
-			} else if e.mode == "normal" && !e.useTouchupTool {
+			} else if e.mode == "normal" && !e.useTouchupTool && !e.cropSkipped {
 				gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
 				e.normalDragKind = "draw"
 				e.normalRect = nil
@@ -476,7 +476,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			return
 		}
 
-		if e.mode == "normal" && !e.useTouchupTool && e.normalRect != nil {
+		if e.mode == "normal" && !e.useTouchupTool && !e.cropSkipped && e.normalRect != nil {
 			imgPt := displayToImage(float64(dispPos.X), float64(dispPos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
 			if isPointInRectI(*e.normalRect, imgPt) {
 				gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
@@ -493,6 +493,9 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 		}
 
 		if e.mode == "corner" && !e.useTouchupTool {
+			if e.cropSkipped || e.canRecrop || e.cornerCount >= 4 {
+				return
+			}
 			gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
 			e.cornerMouseDown = true
 			return
@@ -557,6 +560,9 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			return
 		}
 
+		if e.cropSkipped {
+			return
+		}
 		if e.mode == "disc" && e.discActive {
 			return
 		}
@@ -838,6 +844,15 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 		}
 
 		if e.mode == "normal" && !e.useTouchupTool {
+			if e.cropSkipped {
+				e.normalMoveDrag = nil
+				e.normalHandleDrag = ""
+				e.normalDragKind = "none"
+				e.dragging = false
+				e.dragStart = nil
+				e.dragCurrent = nil
+				return
+			}
 			if e.normalMoveDrag != nil || e.normalHandleDrag != "" {
 				e.normalMoveDrag = nil
 				e.normalHandleDrag = ""
@@ -867,7 +882,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 		if e.mode == "corner" && !e.useTouchupTool {
 			hadDown := e.cornerMouseDown
 			e.cornerMouseDown = false
-			if !hadDown || !insideImage {
+			if !hadDown || !insideImage || e.cropSkipped || e.canRecrop {
 				return
 			}
 			if time.Since(e.lastResizeAt) < 300*time.Millisecond {
@@ -949,7 +964,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			return
 		}
 
-		if e.mode == "disc" {
+		if e.mode == "disc" && !e.cropSkipped {
 			if !insideImage {
 				if e.app != nil {
 					e.app.Logf(
@@ -989,7 +1004,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			return
 		}
 
-		if e.mode == "line" && !e.linesProcessed {
+		if e.mode == "line" && !e.linesProcessed && !e.cropSkipped {
 			start := e.lineStartImg
 			e.lineStartImg = nil
 			e.dragStart = nil

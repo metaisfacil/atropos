@@ -57,6 +57,7 @@ func (a *App) ProcessLines() (*ProcessResult, error) {
 	}
 
 	if len(intersections) < 4 {
+		a.lines = a.lines[:3]
 		return nil, fmt.Errorf("could not find 4 corner intersections")
 	}
 
@@ -74,6 +75,7 @@ func (a *App) ProcessLines() (*ProcessResult, error) {
 	}
 
 	if len(valid) < 4 {
+		a.lines = a.lines[:3]
 		return nil, fmt.Errorf("not enough valid intersections (%d found)", len(valid))
 	}
 

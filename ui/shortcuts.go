@@ -170,7 +170,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 	}
 
 	copyRect := e.adjustmentRect
-	if copyRect == nil && e.mode == "normal" {
+	if copyRect == nil && e.mode == "normal" && !e.cropSkipped {
 		copyRect = e.normalRect
 	}
 	if shortcutMod && lower == "c" {
@@ -315,7 +315,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 
-	if (ke.Name == key.NameReturn || ke.Name == key.NameEnter) && e.mode == "normal" && e.normalRect != nil {
+	if (ke.Name == key.NameReturn || ke.Name == key.NameEnter) && e.mode == "normal" && !e.cropSkipped && e.normalRect != nil {
 		e.handleNormalCrop()
 		return
 	}

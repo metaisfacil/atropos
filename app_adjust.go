@@ -212,6 +212,7 @@ func (a *App) stepHistory(redo bool) (*ProcessResult, error) {
 		res.DiscRotation = a.rotationAngle
 		res.HistoryDiscSettings = &DiscSettings{CenterCutout: a.discCenterCutout, CutoutPercent: a.discCutoutPercent}
 		res.HistoryFeatherSize = a.featherSize
+		res.HasHistoryFeatherSize = true
 		res.DiscCenterX, res.DiscCenterY, res.DiscRadius = a.discCenter.X, a.discCenter.Y, a.discRadius
 		res.UnmaskedPreview = a.discNoMaskPreview
 		res.DiscBgR, res.DiscBgG, res.DiscBgB = int(a.bgColor.R), int(a.bgColor.G), int(a.bgColor.B)

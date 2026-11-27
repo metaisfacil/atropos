@@ -291,3 +291,19 @@ func TestClearLines_MessageAfterClear(t *testing.T) {
 		t.Fatal("expected non-empty message after ClearLines")
 	}
 }
+
+func TestProcessLines_FailedFourthLinePopsBackToThree(t *testing.T) {
+	a := newTestApp(200, 200)
+	// Four parallel horizontal lines have 0 intersections.
+	for i := 0; i < 4; i++ {
+		if _, err := a.AddLine(LineAddRequest{X1: 10, Y1: 20 + i*20, X2: 190, Y2: 20 + i*20}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.ProcessLines(); err == nil {
+		t.Fatal("expected ProcessLines error on parallel lines")
+	}
+	if len(a.lines) != 3 {
+		t.Fatalf("expected failed 4th line popped to 3 lines, got %d", len(a.lines))
+	}
+}

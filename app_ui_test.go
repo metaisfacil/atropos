@@ -356,4 +356,64 @@ func TestRecropPreservesMetadataAndUpdatesCornerParams(t *testing.T) {
 	}
 }
 
+func TestCornerDetectAfterPartialPicksClearsSelectedCorners(t *testing.T) {
+	a, editor := newTestEditorWithBackend(t)
+	scan := writeUIIntegrationScanPNG(t, "detect_clear_picks.png", 240, 180)
+	editor.LoadFile(scan)
+	editor.ClickCorner(image.Pt(30, 30), true)
+	editor.ClickCorner(image.Pt(200, 30), true)
+	if len(a.selectedCorners) != 2 {
+		t.Fatalf("expected 2 backend corners before DetectCorners, got %d", len(a.selectedCorners))
+	}
+	if _, err := a.DetectCorners(CornerDetectRequest{MaxCorners: 200, QualityLevel: 0.01, MinDistance: 20}); err != nil {
+		t.Fatalf("DetectCorners: %v", err)
+	}
+	if len(a.selectedCorners) != 0 {
+		t.Fatalf("DetectCorners did not clear backend selectedCorners: got %d", len(a.selectedCorners))
+	}
+}
+
+func TestUndoRedoRestoresZeroFeatherSizeAndCornerLineLockstep(t *testing.T) {
+	a, editor := newTestEditorWithBackend(t)
+	scan := writeUIIntegrationScanPNG(t, "lockstep_undo.png", 240, 180)
+
+	// Corner: warp -> Undo -> Redo.
+	editor.LoadFile(scan)
+	editor.ClickCorner(image.Pt(24, 20), true)
+	editor.ClickCorner(image.Pt(215, 20), true)
+	editor.ClickCorner(image.Pt(215, 159), true)
+	editor.ClickCorner(image.Pt(24, 159), true)
+	if st := editor.State(); st.CornerCount != 4 || !st.CanSave {
+		t.Fatalf("expected 4 corners and CanSave after warp, got %+v", st)
+	}
+	editor.Undo()
+	if st := editor.State(); st.CornerCount != 3 || st.CanSave || a.warpedImage != nil {
+		t.Fatalf("after Corner Undo: got %+v warped=%v", st, a.warpedImage != nil)
+	}
+	editor.Redo()
+	if st := editor.State(); st.CornerCount != 4 || st.CornersDetected || !st.CanSave {
+		t.Fatalf("after Corner Redo: expected CornerCount=4 and CornersDetected=false, got %+v", st)
+	}
+
+	// Disc: feather=0 -> DrawDisc -> Crop (captures feather=0) -> feather=25 -> Undo must report HasHistoryFeatherSize with 0.
+	editor.SwitchMode("disc")
+	if _, err := a.SetFeatherSize(FeatherSizeRequest{Size: 0}); err != nil {
+		t.Fatal(err)
+	}
+	editor.ApplyDrawDisc(120, 90, 50)
+	if _, err := a.Crop(CropRequest{Direction: "top", Amount: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetFeatherSize(FeatherSizeRequest{Size: 25}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Undo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.HasHistoryFeatherSize || res.HistoryFeatherSize != 0 || a.featherSize != 0 {
+		t.Fatalf("expected Undo to restore featherSize=0 with HasHistoryFeatherSize=true: res=%+v appFeather=%d", res, a.featherSize)
+	}
+}
+
 

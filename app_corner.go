@@ -442,6 +442,7 @@ func (a *App) DetectCorners(req CornerDetectRequest) (*ProcessResult, error) {
 		a.logf(msg)
 		return nil, errors.New(msg)
 	}
+	a.selectedCorners = nil
 
 	ctx, generation, finish := a.beginCornerDetection()
 	defer finish()

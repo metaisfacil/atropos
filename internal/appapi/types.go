@@ -32,8 +32,9 @@ type AppHost interface {
 type ProcessResult struct {
 	CropSkipped bool `json:"cropSkipped,omitempty"`
 	// History-only fields synchronize controls without triggering a disc redraw.
-	HistoryDiscSettings *DiscSettings `json:"historyDiscSettings,omitempty"`
-	HistoryFeatherSize  int           `json:"historyFeatherSize,omitempty"`
+	HistoryDiscSettings   *DiscSettings `json:"historyDiscSettings,omitempty"`
+	HistoryFeatherSize    int           `json:"historyFeatherSize,omitempty"`
+	HasHistoryFeatherSize bool          `json:"hasHistoryFeatherSize,omitempty"`
 	Preview             string        `json:"preview"`
 	Message             string        `json:"message"`
 	Width               int           `json:"width"`
