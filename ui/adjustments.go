@@ -27,6 +27,10 @@ func (e *EditorUI) layoutAdjustmentsAccordion(gtx layout.Context, maxH int) layo
 			e.useStraightEdgeTool = false
 		} else {
 			e.adjustmentRect = nil
+			if !e.discActive {
+				e.blackPoint = 0
+				e.whitePoint = 255
+			}
 		}
 	}
 

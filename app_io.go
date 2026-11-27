@@ -32,6 +32,7 @@ func (a *App) resetPipelineState() {
 	a.levelsSelection = adjustmentSelectionKey{}
 	a.descreenSelection = adjustmentSelectionKey{}
 	a.previewAssets.Reset()
+	a.currentImageAdjusted = false
 	a.warpedImage = nil
 	a.cropSkipped = false
 	a.levelsBaseImage = nil

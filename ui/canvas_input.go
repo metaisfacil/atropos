@@ -814,6 +814,8 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 				end := displayToImage(float64(e.dragCurrent.X), float64(e.dragCurrent.Y), e.realImageDims, info.StageWidth, info.StageHeight)
 				if absInt(end.X-start.X) >= 5 && absInt(end.Y-start.Y) >= 5 {
 					e.adjustmentRect = &rectI{X1: start.X, Y1: start.Y, X2: end.X, Y2: end.Y}
+					e.blackPoint = 0
+					e.whitePoint = 255
 				} else {
 					e.adjustmentRect = nil
 				}

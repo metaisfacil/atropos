@@ -108,6 +108,7 @@ func (a *App) ResetNormal() (*ProcessResult, error) {
 	a.descreenSelection = adjustmentSelectionKey{}
 	a.warpedImage = nil
 	a.cropSkipped = false
+	a.restorePreWarpCurrentImage()
 	img := a.workingImage()
 	if img == nil {
 		return nil, fmt.Errorf("no image loaded")

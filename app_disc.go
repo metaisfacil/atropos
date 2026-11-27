@@ -150,6 +150,40 @@ func (a *App) DrawDisc(req DiscDrawRequest) (*ProcessResult, error) {
 //     discards the rotation.
 //  3. Re-applies postDiscBlack/White, so any levels the user set after the disc
 //     was committed survive every subsequent disc re-render.
+func (a *App) discCroppedRegion(base *image.NRGBA, reqRect image.Rectangle) (*image.NRGBA, image.Point) {
+	reqX1, reqY1 := reqRect.Min.X, reqRect.Min.Y
+	if a.discWorkingCrop != nil && reqRect.In(a.discWorkingCropRect) {
+		off := a.discWorkingCropRect.Min
+		return raster.CropNRGBA(a.discWorkingCrop, image.Rect(reqX1-off.X, reqY1-off.Y, reqRect.Max.X-off.X, reqRect.Max.Y-off.Y)),
+			image.Pt(a.discCenter.X-reqX1, a.discCenter.Y-reqY1)
+	}
+	return raster.CropNRGBA(base, reqRect), image.Pt(a.discCenter.X-reqX1, a.discCenter.Y-reqY1)
+}
+
+// renderDiscPreLevels renders the disc pipeline (crop, circular mask, rotation,
+// edge insets, and output scale) without applying postDiscBlack/White and
+// without mutating App state.
+func (a *App) renderDiscPreLevels() (*image.NRGBA, error) {
+	base := a.discBaseImage
+	if base == nil {
+		base = a.originalImage
+	}
+	if base == nil || a.discRadius <= 0 {
+		return nil, fmt.Errorf("no disc defined")
+	}
+	reqRect := a.discCropRect(base)
+	if a.discWorkingCrop != nil && !reqRect.In(a.discWorkingCropRect) {
+		a.refreshDiscWorkingCrop()
+	}
+	cropped, localCenter := a.discCroppedRegion(base, reqRect)
+	feathered := imageops.ApplyCircularMask(cropped, localCenter, a.discRadius, a.featherSize, a.discCutoutRadius(), a.bgColor)
+	if a.rotationAngle != 0 {
+		feathered = imageops.Rotate(feathered, a.rotationAngle, a.bgColor)
+	}
+	feathered = a.discCropInsets.crop(feathered)
+	return a.applyDiscScale(feathered), nil
+}
+
 func (a *App) redrawDisc() (*ProcessResult, error) {
 	a.redoStack = nil
 	descreenReset := a.descreenResultImage != nil
@@ -166,7 +200,6 @@ func (a *App) redrawDisc() (*ProcessResult, error) {
 	// discRadius is the fixed outer edge of the selection. Feathering is drawn
 	// inward from that edge, so changing featherSize must not resize the crop.
 	reqRect := a.discCropRect(base)
-	reqX1, reqY1, reqX2, reqY2 := reqRect.Min.X, reqRect.Min.Y, reqRect.Max.X, reqRect.Max.Y
 
 	// Use the pre-cropped working region when it covers the required rect.
 	// This avoids reading from the huge discBaseImage on every shift, which
@@ -178,22 +211,7 @@ func (a *App) redrawDisc() (*ProcessResult, error) {
 		}
 	}
 
-	var cropped *image.NRGBA
-	var localCenter image.Point
-	if a.discWorkingCrop != nil && reqRect.In(a.discWorkingCropRect) {
-		// Translate required rect into working-crop coords (which are 0-based).
-		off := a.discWorkingCropRect.Min
-		wcX1 := reqX1 - off.X
-		wcY1 := reqY1 - off.Y
-		wcX2 := reqX2 - off.X
-		wcY2 := reqY2 - off.Y
-		cropped = raster.CropNRGBA(a.discWorkingCrop, image.Rect(wcX1, wcY1, wcX2, wcY2))
-		localCenter = image.Pt(a.discCenter.X-reqX1, a.discCenter.Y-reqY1)
-	} else {
-		// Fall back to the full base image (e.g. discWorkingCrop not yet built).
-		cropped = raster.CropNRGBA(base, reqRect)
-		localCenter = image.Pt(a.discCenter.X-reqX1, a.discCenter.Y-reqY1)
-	}
+	cropped, localCenter := a.discCroppedRegion(base, reqRect)
 
 	centerCutoutRadius := a.discCutoutRadius()
 
@@ -563,6 +581,7 @@ func (a *App) ResetDisc() (*ProcessResult, error) {
 	a.resetDiscFields()
 	a.warpedImage = nil
 	a.cropSkipped = false
+	a.restorePreWarpCurrentImage()
 
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")

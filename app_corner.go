@@ -895,6 +895,7 @@ func (a *App) ResetCorners() (*ProcessResult, error) {
 	a.selectedCorners = nil
 	a.warpedImage = nil
 	a.cropSkipped = false
+	a.restorePreWarpCurrentImage()
 
 	preview, err := a.imagePreviewURL(a.currentImage)
 	if err != nil {

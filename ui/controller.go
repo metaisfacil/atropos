@@ -1304,6 +1304,8 @@ func (e *EditorUI) handleCornerClick(pt image.Point, custom bool) {
 				if res.DescreenReset {
 					e.useDescreenTool = false
 				}
+				e.blackPoint = 0
+				e.whitePoint = 255
 				e.unsavedChanges = true
 				e.showStatus(res.Message)
 				e.flushPendingSave()
@@ -1347,6 +1349,8 @@ func (e *EditorUI) applyDrawDisc(cx, cy, radius int) {
 			}
 			e.syncDiscResponse(res)
 			e.canRecrop = true
+			e.blackPoint = 0
+			e.whitePoint = 255
 			e.unsavedChanges = true
 		})
 	})
@@ -1585,6 +1589,8 @@ func (e *EditorUI) applyAddLine(start, end image.Point) {
 						e.lineHandleDrag = nil
 						e.linesProcessed = true
 						e.canRecrop = true
+						e.blackPoint = 0
+						e.whitePoint = 255
 						e.unsavedChanges = true
 						if pRes != nil {
 							e.setPreview(pRes.Preview)
@@ -1654,6 +1660,8 @@ func (e *EditorUI) handleNormalCrop() {
 			}
 			e.normalRect = nil
 			e.canRecrop = true
+			e.blackPoint = 0
+			e.whitePoint = 255
 			e.unsavedChanges = true
 			if res != nil {
 				e.setPreview(res.Preview)
@@ -1697,6 +1705,8 @@ func (e *EditorUI) handleSkipCrop() {
 			}
 			e.cropSkipped = true
 			e.canRecrop = true
+			e.blackPoint = 0
+			e.whitePoint = 255
 			e.detectedCornerPts = nil
 			e.cornersDetected = false
 			if res != nil {
@@ -2046,6 +2056,10 @@ func (e *EditorUI) handleTrimBorders() {
 				if res.Width > 0 && res.Height > 0 {
 					if res.Width != e.realImageDims.X || res.Height != e.realImageDims.Y {
 						e.clearGeometrySelections()
+						if !e.discActive {
+							e.blackPoint = 0
+							e.whitePoint = 255
+						}
 					}
 					e.realImageDims = image.Pt(res.Width, res.Height)
 				}
@@ -2083,6 +2097,10 @@ func (e *EditorUI) handleAutoContrast() {
 				e.setPreview(res.Preview)
 				if res.Width > 0 && res.Height > 0 {
 					e.realImageDims = image.Pt(res.Width, res.Height)
+				}
+				if res.White > res.Black {
+					e.blackPoint = clamp(res.Black, 0, 254)
+					e.whitePoint = clamp(res.White, e.blackPoint+1, 255)
 				}
 				if res.DescreenReset {
 					e.useDescreenTool = false
@@ -2129,6 +2147,10 @@ func (e *EditorUI) handleDescreen() {
 				}
 				e.showStatus(res.Message)
 			}
+			if !e.discActive {
+				e.blackPoint = 0
+				e.whitePoint = 255
+			}
 			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
 		})
@@ -2171,6 +2193,10 @@ func (e *EditorUI) handleDustRemoval() {
 				}
 				if res.DescreenReset {
 					e.useDescreenTool = false
+				}
+				if res.Changed && !e.discActive {
+					e.blackPoint = 0
+					e.whitePoint = 255
 				}
 				e.showStatus(res.Message)
 			}
@@ -2249,6 +2275,10 @@ func (e *EditorUI) handleResizeApply(w, h int) {
 			}
 			e.invalidateDiscShiftLive()
 			e.clearGeometrySelections()
+			if !e.discActive {
+				e.blackPoint = 0
+				e.whitePoint = 255
+			}
 			e.unsavedChanges = true
 		})
 	})
@@ -2339,6 +2369,10 @@ func (e *EditorUI) onTouchupDone(ev touchUpDoneEvent) {
 		e.touchupCursor = nil
 	}
 	e.invalidateDiscShiftLive()
+	if !e.discActive {
+		e.blackPoint = 0
+		e.whitePoint = 255
+	}
 	e.unsavedChanges = true
 	if ev.Message != "" {
 		e.showStatus(ev.Message)

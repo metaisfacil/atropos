@@ -40,7 +40,8 @@ type App struct {
 	//   (levels, auto-contrast, etc.). This is the image used for most
 	//   transient, non-committing edits. When no crop/warp/disc has been
 	//   committed, `workingImage()` will return `currentImage`.
-	currentImage *image.NRGBA
+	currentImage         *image.NRGBA
+	currentImageAdjusted bool
 
 	// `warpedImage`:
 	//   The committed output image after a warp/crop/disc operation. Once a

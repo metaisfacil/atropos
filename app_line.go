@@ -173,6 +173,7 @@ func (a *App) ClearLines() (*ProcessResult, error) {
 	a.lines = nil
 	a.warpedImage = nil
 	a.cropSkipped = false
+	a.restorePreWarpCurrentImage()
 
 	if a.currentImage == nil {
 		return &ProcessResult{Message: "Lines cleared"}, nil

@@ -2544,3 +2544,53 @@ func TestStaleShortcutCallbacksIgnoredAfterModeSwitch(t *testing.T) {
 	}
 }
 
+type autoContrastSliderStubBackend struct {
+	*stubBackend
+	acBlack int
+	acWhite int
+}
+
+func (s *autoContrastSliderStubBackend) AutoContrast(req AutoContrastRequest) (*ProcessResult, error) {
+	res := s.stubBackend.cleanResult("Auto Contrast applied")
+	res.Black = s.acBlack
+	res.White = s.acWhite
+	return res, nil
+}
+
+func TestUILevelsSlidersSyncWithAutoContrastAndResetOnCommit(t *testing.T) {
+	sb := &autoContrastSliderStubBackend{
+		stubBackend: newStubBackend(),
+		acBlack:     42,
+		acWhite:     218,
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "levels_sync.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+
+	// Pre-warp levels -> DrawDisc / NormalCrop must reset UI sliders to 0/255.
+	ui.handleLevelsCommit(30, 220)
+	if ui.blackPoint != 30 || ui.whitePoint != 220 {
+		t.Fatalf("handleLevelsCommit didn't update sliders: (%d,%d)", ui.blackPoint, ui.whitePoint)
+	}
+	ui.ApplyNormalCrop(10, 10, 150, 130)
+	if ui.blackPoint != 0 || ui.whitePoint != 255 {
+		t.Fatalf("NormalCrop did not reset levels sliders: (%d,%d)", ui.blackPoint, ui.whitePoint)
+	}
+
+	// AutoContrast updates UI sliders to returned Black/White endpoints.
+	ui.handleAutoContrast()
+	if ui.blackPoint != 42 || ui.whitePoint != 218 {
+		t.Fatalf("handleAutoContrast did not sync sliders: got (%d,%d), want (42,218)", ui.blackPoint, ui.whitePoint)
+	}
+
+	// Non-disc committing Resize resets UI sliders to 0/255.
+	ui.handleResizeApply(100, 90)
+	if ui.blackPoint != 0 || ui.whitePoint != 255 {
+		t.Fatalf("non-disc Resize did not reset levels sliders: (%d,%d)", ui.blackPoint, ui.whitePoint)
+	}
+}
+

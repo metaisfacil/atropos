@@ -447,10 +447,17 @@ func (a *App) AutoContrast(req AutoContrastRequest) (*ProcessResult, error) {
 		return a.discSelectionAutoContrast(selectionRect, selectionKey, descreenReset)
 	}
 
-	// Prefer the pre-adjustment base when the sliders have been touched.
+	// Prefer the pre-adjustment base when the sliders have been touched, or
+	// rebuild the un-leveled disc image if whole-disc levels were already active.
 	var img *image.NRGBA
 	if a.levelsBaseImage != nil && a.levelsSelection == selectionKey {
 		img = a.levelsBaseImage
+	} else if !preWarp && a.discEditing() && !selectionKey.Active && (a.postDiscBlack != 0 || a.postDiscWhite != 255) {
+		unleveled, renderErr := a.renderDiscPreLevels()
+		if renderErr != nil {
+			return nil, renderErr
+		}
+		img = unleveled
 	} else {
 		img = working
 	}
@@ -469,10 +476,11 @@ func (a *App) AutoContrast(req AutoContrastRequest) (*ProcessResult, error) {
 	}
 	bp, wp := imageops.AutoContrastPoints(contrastSource)
 	a.logf("AutoContrast: blackPt=%d whitePt=%d", bp, wp)
-	adjusted := applyLevelsInSelection(img, bp, wp, selectionKey)
 
 	if preWarp {
+		adjusted := applyLevelsInSelection(img, bp, wp, selectionKey)
 		a.currentImage = adjusted
+		a.currentImageAdjusted = true
 		// Restore the pre-adjustment base so SetLevels sessions operate
 		// against the original image (allowing sliders to revert the effect).
 		a.levelsBaseImage = preLevelsBase
@@ -495,17 +503,17 @@ func (a *App) AutoContrast(req AutoContrastRequest) (*ProcessResult, error) {
 
 	// Post-warp, disc mode: store the computed points as postDisc levels and
 	// re-render through redrawDisc so the adjustment survives future disc
-	// operations (shift, rotate, feather). The disc re-render applies
-	// postDiscBlack/White at the end of every render, so this is persistent.
+	// operations (shift, rotate, feather). redrawDisc clears levelsBaseImage,
+	// so restore preLevelsBase after it completes.
 	if a.discRadius > 0 && !selectionKey.Active {
 		a.postDiscBlack = bp
 		a.postDiscWhite = wp
-		a.levelsBaseImage = preLevelsBase
-		a.levelsSelection = selectionKey
 		result, err := a.redrawDisc()
 		if err != nil {
 			return nil, err
 		}
+		a.levelsBaseImage = preLevelsBase
+		a.levelsSelection = selectionKey
 		result.Message = fmt.Sprintf("Auto Contrast applied (black=%d, white=%d)", bp, wp)
 		result.Black = bp
 		result.White = wp
@@ -514,6 +522,7 @@ func (a *App) AutoContrast(req AutoContrastRequest) (*ProcessResult, error) {
 	}
 
 	// Post-warp, non-disc path (corner / line mode after warp, or selection-scoped).
+	adjusted := applyLevelsInSelection(img, bp, wp, selectionKey)
 	a.warpedImage = adjusted
 	// Restore the pre-adjustment base for slider sessions as above.
 	a.levelsBaseImage = preLevelsBase
@@ -756,7 +765,15 @@ func (a *App) SetLevels(req SetLevelsRequest) (*ProcessResult, error) {
 
 	// Snapshot the base on first touch; reuse on every subsequent drag.
 	if a.levelsBaseImage == nil || a.levelsSelection != selectionKey {
-		a.levelsBaseImage = raster.CloneNRGBA(working)
+		if !preWarp && a.discEditing() && !selectionKey.Active && (a.postDiscBlack != 0 || a.postDiscWhite != 255) {
+			unleveled, renderErr := a.renderDiscPreLevels()
+			if renderErr != nil {
+				return nil, renderErr
+			}
+			a.levelsBaseImage = unleveled
+		} else {
+			a.levelsBaseImage = raster.CloneNRGBA(working)
+		}
 		a.levelsSelection = selectionKey
 		a.logf("SetLevels: captured levelsBaseImage (preWarp=%v)", preWarp)
 	}
@@ -766,6 +783,7 @@ func (a *App) SetLevels(req SetLevelsRequest) (*ProcessResult, error) {
 	if preWarp {
 		adjusted := applyLevelsInSelection(a.levelsBaseImage, req.Black, req.White, selectionKey)
 		a.currentImage = adjusted
+		a.currentImageAdjusted = true
 		// Frontend renders corner dots via SVG; return plain preview.
 		preview, err := a.imagePreviewURL(adjusted)
 		if err != nil {
@@ -777,14 +795,18 @@ func (a *App) SetLevels(req SetLevelsRequest) (*ProcessResult, error) {
 
 	// Post-warp, disc mode: record the new levels and re-render the full disc
 	// pipeline. redrawDisc will apply postDiscBlack/White at the end, keeping
-	// the stretch alive across shift / rotate / feather operations.
+	// the stretch alive across shift / rotate / feather operations. Preserve
+	// levelsBaseImage across redrawDisc so AutoContrast stays un-stacked.
 	if a.discRadius > 0 && !selectionKey.Active {
+		base := a.levelsBaseImage
 		a.postDiscBlack = req.Black
 		a.postDiscWhite = req.White
 		result, err := a.redrawDisc()
 		if err != nil {
 			return nil, err
 		}
+		a.levelsBaseImage = base
+		a.levelsSelection = selectionKey
 		result.DescreenReset = descreenReset
 		return result, nil
 	}
@@ -798,4 +820,11 @@ func (a *App) SetLevels(req SetLevelsRequest) (*ProcessResult, error) {
 	}
 	b := adjusted.Bounds()
 	return &ProcessResult{Preview: preview, Width: b.Dx(), Height: b.Dy(), DescreenReset: descreenReset}, nil
+}
+
+func (a *App) restorePreWarpCurrentImage() {
+	if a.currentImageAdjusted && a.originalImage != nil {
+		a.currentImage = raster.CloneNRGBA(a.originalImage)
+		a.currentImageAdjusted = false
+	}
 }

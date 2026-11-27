@@ -171,6 +171,10 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 	}
 	if shortcutMod && lower == "d" && (e.adjustmentSelectionActive || e.adjustmentRect != nil) {
 		e.adjustmentRect = nil
+		if !e.discActive {
+			e.blackPoint = 0
+			e.whitePoint = 255
+		}
 		e.showStatus("Adjustment selection cleared")
 		return
 	}
@@ -487,6 +491,10 @@ func (e *EditorUI) applyOptimisticKeyboardCrop(direction string) {
 			if res.Width > 0 && res.Height > 0 {
 				if res.Width != srcDims.X || res.Height != srcDims.Y {
 					e.clearGeometrySelections()
+					if !e.discActive {
+						e.blackPoint = 0
+						e.whitePoint = 255
+					}
 				}
 				e.realImageDims = image.Pt(res.Width, res.Height)
 			}
@@ -545,6 +553,8 @@ func (e *EditorUI) applyKeyboardRotate(ccw bool) {
 				if res.DescreenReset {
 					e.useDescreenTool = false
 				}
+				e.blackPoint = 0
+				e.whitePoint = 255
 			}
 			e.invalidateDiscShiftLive()
 			e.clearGeometrySelections()

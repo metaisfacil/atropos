@@ -150,3 +150,35 @@ func TestUpscaledDiscSubPixelCropDoesNotSaveUndo(t *testing.T) {
 		t.Fatalf("sub-pixel no-op crop pushed undo entry: before=%d after=%d", beforeDepth, len(a.undoStack))
 	}
 }
+
+func TestPreWarpLevelsRevertedByModeReset(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reset func(a *App) (*ProcessResult, error)
+	}{
+		{"ResetCorners", func(a *App) (*ProcessResult, error) { return a.ResetCorners() }},
+		{"ResetDisc", func(a *App) (*ProcessResult, error) { return a.ResetDisc() }},
+		{"ClearLines", func(a *App) (*ProcessResult, error) { return a.ClearLines() }},
+		{"ResetNormal", func(a *App) (*ProcessResult, error) { return a.ResetNormal() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newLoadedTestApp(80, 60)
+			origPix := append([]byte(nil), a.originalImage.Pix...)
+			if _, err := a.SetLevels(SetLevelsRequest{Black: 50, White: 180}); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(a.currentImage.Pix, origPix) {
+				t.Fatal("SetLevels did not modify pre-warp currentImage")
+			}
+			if _, err := tc.reset(a); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(a.currentImage.Pix, origPix) {
+				t.Fatalf("%s left pre-warp SetLevels baked into currentImage", tc.name)
+			}
+			if a.currentImageAdjusted {
+				t.Fatalf("%s did not clear currentImageAdjusted", tc.name)
+			}
+		})
+	}
+}

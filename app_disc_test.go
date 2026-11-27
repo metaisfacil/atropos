@@ -852,3 +852,61 @@ func TestResetDiscResetsFeatherAndBgColor(t *testing.T) {
 		t.Fatalf("ResetDisc bgColor = %+v, want %+v", a.bgColor, defaultDiscBgColor)
 	}
 }
+
+func TestDiscAutoContrastTwiceAndAfterSetLevelsIsIdempotent(t *testing.T) {
+	a := newTestApp(240, 240)
+	for y := 0; y < 240; y++ {
+		for x := 0; x < 240; x++ {
+			v := uint8(60 + (x*130)/239) // [60..190] low contrast
+			a.currentImage.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 120, CenterY: 120, Radius: 80}); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := a.AutoContrast(AutoContrastRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res1.Black == 0 && res1.White == 255 {
+		t.Fatalf("expected non-trivial AutoContrast endpoints on [60..190], got (%d,%d)", res1.Black, res1.White)
+	}
+	afterFirst := raster.CloneNRGBA(a.warpedImage)
+
+	// Calling AutoContrast a second time must NOT revert to (0, 255).
+	res2, err := a.AutoContrast(AutoContrastRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Black != res1.Black || res2.White != res1.White {
+		t.Fatalf("second AutoContrast drifted endpoints: got (%d,%d), want (%d,%d)", res2.Black, res2.White, res1.Black, res1.White)
+	}
+	if !bytes.Equal(a.warpedImage.Pix, afterFirst.Pix) {
+		t.Fatal("second AutoContrast changed disc pixels instead of remaining idempotent")
+	}
+
+	// After ShiftDisc clears levelsBaseImage, AutoContrast still computes from un-leveled disc, not stretched warpedImage.
+	if _, err := a.ShiftDisc(ShiftDiscRequest{DX: 2, DY: 0}); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := a.AutoContrast(AutoContrastRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res3.Black == 0 && res3.White == 255 {
+		t.Fatalf("AutoContrast after ShiftDisc reverted to (0,255)")
+	}
+
+	// After SetLevels drag, AutoContrast ignores the partial drag rather than stacking onto it.
+	if _, err := a.SetLevels(SetLevelsRequest{Black: 100, White: 160}); err != nil {
+		t.Fatal(err)
+	}
+	res4, err := a.AutoContrast(AutoContrastRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res4.Black != res3.Black || res4.White != res3.White {
+		t.Fatalf("AutoContrast after SetLevels used partial slider stretch: got (%d,%d), want (%d,%d)", res4.Black, res4.White, res3.Black, res3.White)
+	}
+}

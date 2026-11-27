@@ -367,3 +367,56 @@ func shiftedMeanDiff(got, want *image.NRGBA, dx, dy int) float64 {
 	}
 	return sum / math.Max(1, n)
 }
+
+func TestDiscWholeLevelsThenSelectionAutoContrastDoesNotDoubleStretch(t *testing.T) {
+	a := newTestApp(240, 240)
+	for y := 0; y < 240; y++ {
+		for x := 0; x < 240; x++ {
+			v := uint8(80)
+			if x >= 120 {
+				v = 130
+			}
+			a.currentImage.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	a.discCenterCutout = false
+	if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 120, CenterY: 120, Radius: 80}); err != nil {
+		t.Fatal(err)
+	}
+	// Apply whole-disc Levels (40..220).
+	if _, err := a.SetLevels(SetLevelsRequest{Black: 40, White: 220}); err != nil {
+		t.Fatal(err)
+	}
+	outsideBefore := a.warpedImage.NRGBAAt(50, 130)
+
+	// Now apply selection AutoContrast spanning the x=120 boundary (pixels inside span 80 and 130).
+	sel := &AdjustmentSelection{X1: 20, Y1: 40, X2: 140, Y2: 120}
+	res, err := a.AutoContrast(AutoContrastRequest{Selection: sel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.postDiscBlack != 0 || a.postDiscWhite != 255 {
+		t.Fatalf("expected postDisc levels baked to neutral (0,255), got (%d,%d)", a.postDiscBlack, a.postDiscWhite)
+	}
+	if res.Black == 0 && res.White == 255 {
+		t.Fatalf("expected selection AutoContrast to find non-trivial range, got (%d,%d)", res.Black, res.White)
+	}
+	// Dark half of selection should map to 0, bright half to 255, and outside pixel stays stretched once.
+	if got := a.warpedImage.NRGBAAt(30, 80).R; got > 5 {
+		t.Fatalf("dark side inside selection = %d, want near 0", got)
+	}
+	if got := a.warpedImage.NRGBAAt(130, 80).R; got < 250 {
+		t.Fatalf("bright side inside selection = %d, want near 255", got)
+	}
+	if d := pixelDiff(a.warpedImage.NRGBAAt(50, 130), outsideBefore); d > 1 {
+		t.Fatalf("outside pixel changed after baking whole-disc levels: got %+v want %+v", a.warpedImage.NRGBAAt(50, 130), outsideBefore)
+	}
+
+	// Undo restores pre-bake postDiscBlack/White (40, 220).
+	if _, err := a.Undo(); err != nil {
+		t.Fatal(err)
+	}
+	if a.postDiscBlack != 40 || a.postDiscWhite != 220 {
+		t.Fatalf("Undo did not restore pre-bake postDiscBlack/White: got (%d,%d), want (40,220)", a.postDiscBlack, a.postDiscWhite)
+	}
+}
