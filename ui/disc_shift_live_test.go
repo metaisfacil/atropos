@@ -306,3 +306,50 @@ func TestSyncDiscResponseKeepsMidDragFallback(t *testing.T) {
 		t.Fatal("commit after the drag kept the fallback transform")
 	}
 }
+
+func TestInvalidateDiscShiftLiveAndResizedMaxShift(t *testing.T) {
+	e := newTestEditorUI(t)
+	e.mode, e.discActive, e.imageLoaded = "disc", true, true
+
+	// 1. Active/pending chain is marked stale; idle layer is cleared immediately.
+	lPending := &discShiftLiveLayer{pending: 1}
+	e.discShiftLive = lPending
+	e.invalidateDiscShiftLive()
+	if e.discShiftLive == nil || !lPending.stale {
+		t.Fatalf("expected pending live layer kept and marked stale: live=%v stale=%v", e.discShiftLive != nil, lPending.stale)
+	}
+
+	lIdle := &discShiftLiveLayer{}
+	e.discShiftLive = lIdle
+	e.invalidateDiscShiftLive()
+	if e.discShiftLive != nil {
+		t.Fatal("expected idle live layer cleared immediately on invalidation")
+	}
+
+	// 2. Resized disc layer uses unscaled source maxShift even when StageDims is upscaled.
+	geo := testDiscShiftGeometry() // 200x200 unscaled
+	src := image.NewNRGBA(image.Rect(0, 0, 600, 500))
+	resizedInfo := viewportLayoutInfo{
+		ViewportW: 800, ViewportH: 600,
+		StageX: 100, StageY: 0, StageWidth: 600, StageHeight: 600,
+		StageDims: image.Pt(600, 600), // 3x upscaled result, drawn 1:1 on screen -> scaled screenPx/unscaledSrcPx = 3
+	}
+	// If ViewportW=800, StageWidth=600, StageDims=600: discShiftMaxShift gives 0.5*800/1 = 400 (wrong!),
+	// whereas unscaled scaleX=600/200=3 gives unscaledMax = 0.5*800/3 = 133.3.
+	// And in the DOWNSCALED case (StageDims=(50,50) while StageWidth=600, unscaled geo=200):
+	// downscaled discShiftMaxShift gives 0.5*800/(600/50) = 33.3, too small for unscaledMax=133.3!
+	downscaledInfo := viewportLayoutInfo{
+		ViewportW: 800, ViewportH: 600,
+		StageX: 100, StageY: 0, StageWidth: 600, StageHeight: 600,
+		StageDims: image.Pt(50, 50),
+	}
+	lScaled := buildDiscShiftLiveLayer(geo, src, downscaledInfo, discShiftMaxShift(downscaledInfo))
+	if lScaled == nil {
+		t.Fatal("resized layer not built")
+	}
+	wantMinMax := discShiftLivePadFraction * 800 / (600.0 / 200.0)
+	if lScaled.key.maxShift < wantMinMax-1e-6 {
+		t.Fatalf("resized disc maxShift = %v, want at least unscaled max %v", lScaled.key.maxShift, wantMinMax)
+	}
+	_ = resizedInfo
+}

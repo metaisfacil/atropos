@@ -294,6 +294,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 						return
 					}
 					e.syncDiscResponse(res)
+					e.invalidateDiscShiftLive()
 					e.unsavedChanges = true
 				})
 			})
@@ -323,8 +324,13 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 			return
 		}
 		if lower == "y" && ke.Modifiers == 0 {
-			gen := e.transitionGen
 			info := e.mainViewport.LastLayout
+			if info.StageWidth <= 0 || info.StageHeight <= 0 || e.hoverDispPos == nil ||
+				e.mousePos.X < 0 || e.mousePos.Y < 0 ||
+				float64(e.mousePos.X) > info.StageWidth || float64(e.mousePos.Y) > info.StageHeight {
+				return
+			}
+			gen := e.transitionGen
 			imgPt := displayToImage(float64(e.mousePos.X), float64(e.mousePos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
 			e.runBackend(func() {
 				res, err := e.app.GetPixelColor(PixelColorRequest{X: imgPt.X, Y: imgPt.Y})
@@ -337,6 +343,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 						return
 					}
 					e.syncDiscResponse(res)
+					e.invalidateDiscShiftLive()
 					e.unsavedChanges = true
 				})
 			})
@@ -416,6 +423,7 @@ func (e *EditorUI) setFeatherSizeAndApply(size int) {
 					e.useDescreenTool = false
 				}
 			}
+			e.invalidateDiscShiftLive()
 			if e.discActive {
 				e.unsavedChanges = true
 			}
@@ -485,6 +493,7 @@ func (e *EditorUI) applyOptimisticKeyboardCrop(direction string) {
 			if res.DescreenReset {
 				e.useDescreenTool = false
 			}
+			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
 			e.flushPendingSave()
 		})
@@ -537,6 +546,7 @@ func (e *EditorUI) applyKeyboardRotate(ccw bool) {
 					e.useDescreenTool = false
 				}
 			}
+			e.invalidateDiscShiftLive()
 			e.clearGeometrySelections()
 			e.unsavedChanges = true
 			e.showStatus("")

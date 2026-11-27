@@ -135,8 +135,13 @@ func (e *EditorUI) beginDiscLiveGesture(l *discShiftLiveLayer) {
 		l.overlay, l.overlayExact, l.next = *l.next, false, nil
 	}
 	if e.ctrlDrag != nil {
-		// Clamp against where the disc will be once queued commits land.
+		// Clamp against where the disc will be once queued commits land, and
+		// operate in unscaled render coordinates if the disc has an output scale.
 		e.ctrlDrag.startCenter = image.Pt(l.geo.CenterX+l.base.shift.X, l.geo.CenterY+l.base.shift.Y)
+		if l.geo.Width > 0 && l.geo.Height > 0 {
+			e.ctrlDrag.natDims = image.Pt(l.geo.Width, l.geo.Height)
+			e.ctrlDrag.maxShift = l.key.maxShift
+		}
 	}
 }
 
@@ -368,18 +373,32 @@ func (e *EditorUI) maybeWarmDiscShift() {
 			if gen != e.discShiftWarmGen {
 				return
 			}
-			if e.ctrlDrag != nil || e.isBusy() {
+			if e.ctrlDrag != nil || e.shiftDrag != nil || e.isBusy() {
 				// Try again once things are idle.
 				e.discShiftWarmWant = discShiftWarmWant{}
 				return
 			}
 			e.buildDiscShiftLive(key, func(l *discShiftLiveLayer) {
-				if l != nil && gen == e.discShiftWarmGen {
+				if l != nil && gen == e.discShiftWarmGen && e.preview == key.source && e.mainViewport.PresentedSource == key.source {
 					e.discShiftWarm, e.discShiftWarmKey = l, key
 				}
 			})
 		})
 	})
+}
+
+// invalidateDiscShiftLive marks any active/pending drag chain stale and clears
+// cached layers after a non-drag disc parameter or pixel edit.
+func (e *EditorUI) invalidateDiscShiftLive() {
+	e.discShiftWarm = nil
+	e.discShiftWarmGen++
+	if l := e.discShiftLive; l != nil {
+		if l.dragging || l.pending > 0 {
+			l.stale = true
+		} else {
+			e.clearDiscShiftLive()
+		}
+	}
 }
 
 // clearDiscShiftLive drops the live layer (and any chain it was tracking)

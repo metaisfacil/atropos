@@ -360,6 +360,7 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 							return
 						}
 						e.syncDiscResponse(res)
+						e.invalidateDiscShiftLive()
 						e.unsavedChanges = true
 					})
 				})

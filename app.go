@@ -188,17 +188,23 @@ type App struct {
 	compositorOverlay *compositor.OverlaySession
 }
 
+const (
+	defaultDiscFeatherSize = 20
+)
+
+var defaultDiscBgColor = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+
 // NewApp creates a new App application struct.
 func NewApp() *App {
 	app := &App{
 		ctx:               context.Background(),
 		undoLimit:         defaultUndoLimit,
-		featherSize:       15,
+		featherSize:       defaultDiscFeatherSize,
 		cropAmount:        3,
 		undoStack:         []undoEntry{},
 		clipboardWriter:   copyImageRegionToClipboard,
 		clipboardReader:   readImageFromClipboard,
-		bgColor:           color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		bgColor:           defaultDiscBgColor,
 		postDiscWhite:     255,
 		touchupBackend:    "patchmatch",
 		iopaintURL:        "http://127.0.0.1:8086/",

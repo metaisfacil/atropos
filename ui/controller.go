@@ -701,6 +701,10 @@ func (e *EditorUI) setPreview(url string) {
 	if url == "" {
 		return
 	}
+	if url != e.preview {
+		e.discShiftWarm = nil
+		e.discShiftWarmGen++
+	}
 	e.preview = url
 	e.invalidate()
 }
@@ -1405,6 +1409,7 @@ func (e *EditorUI) applyStraightEdgeRotate(angleDeg float64) {
 				return
 			}
 			e.syncDiscResponse(res)
+			e.invalidateDiscShiftLive()
 			e.clearGeometrySelections()
 			e.unsavedChanges = true
 		})
@@ -1486,6 +1491,7 @@ func (e *EditorUI) handleDiscRadiusCommit(radius int) {
 				return
 			}
 			e.syncDiscResponse(res)
+			e.invalidateDiscShiftLive()
 			e.clearGeometrySelections()
 			e.unsavedChanges = true
 		})
@@ -1524,6 +1530,7 @@ func (e *EditorUI) handleDiscCutoutCommit(pct int) {
 					return
 				}
 				e.syncDiscResponse(res)
+				e.invalidateDiscShiftLive()
 				e.unsavedChanges = true
 			})
 		}
@@ -2047,6 +2054,7 @@ func (e *EditorUI) handleTrimBorders() {
 				}
 				e.showStatus(res.Message)
 			}
+			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
 		})
 	})
@@ -2081,6 +2089,7 @@ func (e *EditorUI) handleAutoContrast() {
 				}
 				e.showStatus(res.Message)
 			}
+			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
 		})
 	})
@@ -2120,6 +2129,7 @@ func (e *EditorUI) handleDescreen() {
 				}
 				e.showStatus(res.Message)
 			}
+			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
 		})
 	})
@@ -2164,6 +2174,7 @@ func (e *EditorUI) handleDustRemoval() {
 				}
 				e.showStatus(res.Message)
 			}
+			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
 		})
 	})
@@ -2200,6 +2211,7 @@ func (e *EditorUI) handleLevelsCommit(black, white int) {
 					e.useDescreenTool = false
 				}
 			}
+			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
 		})
 	})
@@ -2235,6 +2247,7 @@ func (e *EditorUI) handleResizeApply(w, h int) {
 				}
 				e.showStatus(res.Message)
 			}
+			e.invalidateDiscShiftLive()
 			e.clearGeometrySelections()
 			e.unsavedChanges = true
 		})
@@ -2325,6 +2338,7 @@ func (e *EditorUI) onTouchupDone(ev touchUpDoneEvent) {
 		e.useTouchupTool = false
 		e.touchupCursor = nil
 	}
+	e.invalidateDiscShiftLive()
 	e.unsavedChanges = true
 	if ev.Message != "" {
 		e.showStatus(ev.Message)

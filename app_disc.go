@@ -268,10 +268,15 @@ func (a *App) StraightEdgeRotate(req StraightEdgeRotateRequest) (*ProcessResult,
 	if a.discRadius <= 0 {
 		return nil, fmt.Errorf("no disc defined")
 	}
+	descreenReset := a.descreenResultImage != nil
 	a.saveDiscRotationUndo()
 	a.rotationAngle -= req.AngleDeg
 	a.logf("StraightEdgeRotate: new rotationAngle=%.3f", a.rotationAngle)
-	return a.redrawDisc()
+	res, err := a.redrawDisc()
+	if res != nil {
+		res.DescreenReset = res.DescreenReset || descreenReset
+	}
+	return res, err
 }
 
 // RotateDisc rotates the disc image by the specified angle. Like ShiftDisc it
@@ -283,10 +288,14 @@ func (a *App) RotateDisc(req DiscRotateRequest) (*ProcessResult, error) {
 	if a.discRadius <= 0 {
 		return nil, fmt.Errorf("no disc defined")
 	}
+	descreenReset := a.descreenResultImage != nil
 	turned := req.Angle != 0
 	continuing := a.beginDiscHistoryStep(req.Nudge, turned)
 	a.rotationAngle += req.Angle
 	res, err := a.redrawDisc()
+	if res != nil {
+		res.DescreenReset = res.DescreenReset || descreenReset
+	}
 	a.endDiscHistoryStep(req.Nudge, turned || continuing, err)
 	return res, err
 }
@@ -295,7 +304,8 @@ func (a *App) RotateDisc(req DiscRotateRequest) (*ProcessResult, error) {
 // re-renders the disc crop so the feathered edge matches the sampled colour.
 //
 // Sampling from discBaseImage (rather than originalImage) means the colour
-// reflects any pre-disc tonal adjustments the user applied.
+// reflects any pre-disc tonal adjustments the user applied. When a disc crop is
+// live, (x,y) arrives in result-image space and is mapped into discBaseImage.
 func (a *App) GetPixelColor(req PixelColorRequest) (*ProcessResult, error) {
 	a.cancelTouchup()
 	a.redoStack = nil
@@ -312,8 +322,15 @@ func (a *App) GetPixelColor(req PixelColorRequest) (*ProcessResult, error) {
 	}
 
 	b := src.Bounds()
-	px := clamp(req.X, b.Min.X, b.Max.X-1)
-	py := clamp(req.Y, b.Min.Y, b.Max.Y-1)
+	px, py := req.X, req.Y
+	if a.discEditing() {
+		m := a.discSourceMapping()
+		sx, sy := m.toSource(float64(req.X)+0.5, float64(req.Y)+0.5)
+		px = int(math.Floor(sx))
+		py = int(math.Floor(sy))
+	}
+	px = clamp(px, b.Min.X, b.Max.X-1)
+	py = clamp(py, b.Min.Y, b.Max.Y-1)
 	c := src.NRGBAAt(px, py)
 	a.bgColor = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
 	a.logf("GetPixelColor: sampled (%d,%d,%d) at (%d,%d)", c.R, c.G, c.B, px, py)
@@ -361,12 +378,16 @@ func (a *App) ShiftDisc(req ShiftDiscRequest) (*ProcessResult, error) {
 	next.Y = clamp(next.Y, minY, maxY)
 	// History captures the disc centre, so undo returns to the pre-shift
 	// crop rather than past the disc entirely.
+	descreenReset := a.descreenResultImage != nil
 	moved := next != a.discCenter
 	continuing := a.beginDiscHistoryStep(req.Nudge, moved)
 	a.discCenter = next
 
 	a.logf("ShiftDisc: new center=(%d,%d)", a.discCenter.X, a.discCenter.Y)
 	res, err := a.redrawDisc()
+	if res != nil {
+		res.DescreenReset = res.DescreenReset || descreenReset
+	}
 	a.endDiscHistoryStep(req.Nudge, moved || continuing, err)
 	return res, err
 }
@@ -520,6 +541,8 @@ func (a *App) resetDiscFields() {
 	a.discCropInsets = discCropInsets{}
 	a.discScale = discScale{}
 	a.discNoMaskPreview = ""
+	a.featherSize = defaultDiscFeatherSize
+	a.bgColor = defaultDiscBgColor
 	a.postDiscBlack = 0
 	a.postDiscWhite = 255
 	a.nudgeRun = discNudgeRun{}

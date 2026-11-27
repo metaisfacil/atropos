@@ -215,6 +215,10 @@ func buildDiscShiftLiveLayer(geo DiscShiftPreview, src *image.NRGBA, info viewpo
 	}
 	scaleX := info.StageWidth / float64(geo.Width)
 	scaleY := info.StageHeight / float64(geo.Height)
+	if geo.Width != info.StageDims.X || geo.Height != info.StageDims.Y {
+		unscaledMax := discShiftLivePadFraction * float64(max(info.ViewportW, info.ViewportH)) / math.Min(scaleX, scaleY)
+		maxShift = max(maxShift, unscaledMax)
+	}
 
 	// Visible part of the result image, in result coords.
 	vx0 := math.Max(0, -info.StageX) / scaleX

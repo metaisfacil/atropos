@@ -774,3 +774,81 @@ func TestStraightEdgeRotate_PreservesTouchUpAndUndo(t *testing.T) {
 		t.Fatalf("pixel after redoing touch-up = %+v, want %+v", got, red)
 	}
 }
+
+func TestGetPixelColor_MapsResultSpaceThroughShiftRotateCropScale(t *testing.T) {
+	a := newEditedDiscApp(t)
+	if _, err := a.ShiftDisc(ShiftDiscRequest{DX: 12, DY: -8}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ResizeImage(ResizeRequest{Width: 200, Height: 200}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := a.discSourceMapping()
+	sx, sy := m.toSource(40.5, 50.5)
+	srcX, srcY := int(sx), int(sy)
+	target := color.NRGBA{R: 211, G: 222, B: 233, A: 255}
+	edited := raster.CloneNRGBA(a.discBaseImage)
+	edited.SetNRGBA(srcX, srcY, target)
+	if _, err := a.installDiscSource(edited); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.GetPixelColor(PixelColorRequest{X: 40, Y: 50}); err != nil {
+		t.Fatalf("GetPixelColor: %v", err)
+	}
+	if a.bgColor != target {
+		t.Fatalf("GetPixelColor sampled %+v instead of mapped disc pixel %+v at src=(%d,%d)", a.bgColor, target, srcX, srcY)
+	}
+}
+
+func TestDiscRotateAndShiftReportDescreenReset(t *testing.T) {
+	run := func(name string, op func(a *App) (*ProcessResult, error)) {
+		t.Helper()
+		a := newTestApp(240, 240)
+		if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 120, CenterY: 120, Radius: 60}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Descreen(DescreenRequest{Thresh: 93, Radius: 6, Middle: 6, Highlight: 50, Fast: true}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := op(a)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !res.DescreenReset {
+			t.Fatalf("%s returned DescreenReset=false after active Descreen", name)
+		}
+	}
+
+	run("ShiftDisc", func(a *App) (*ProcessResult, error) {
+		return a.ShiftDisc(ShiftDiscRequest{DX: 5, DY: 0})
+	})
+	run("RotateDisc", func(a *App) (*ProcessResult, error) {
+		return a.RotateDisc(DiscRotateRequest{Angle: 5})
+	})
+	run("StraightEdgeRotate", func(a *App) (*ProcessResult, error) {
+		return a.StraightEdgeRotate(StraightEdgeRotateRequest{AngleDeg: 5})
+	})
+}
+
+func TestResetDiscResetsFeatherAndBgColor(t *testing.T) {
+	a := newTestApp(200, 200)
+	if a.featherSize != defaultDiscFeatherSize {
+		t.Fatalf("NewApp featherSize = %d, want %d", a.featherSize, defaultDiscFeatherSize)
+	}
+	drawTestDisc(t, a)
+	a.SetBackgroundColor(12, 34, 56)
+	if _, err := a.SetFeatherSize(FeatherSizeRequest{Size: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ResetDisc(); err != nil {
+		t.Fatal(err)
+	}
+	if a.featherSize != defaultDiscFeatherSize {
+		t.Fatalf("ResetDisc featherSize = %d, want %d", a.featherSize, defaultDiscFeatherSize)
+	}
+	if a.bgColor != defaultDiscBgColor {
+		t.Fatalf("ResetDisc bgColor = %+v, want %+v", a.bgColor, defaultDiscBgColor)
+	}
+}
