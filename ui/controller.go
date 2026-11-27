@@ -141,7 +141,8 @@ type EditorUI struct {
 	selectedCornerPts []image.Point
 	cornerCount       int
 	cornerEntry       *cornerEntryCache
-	cornerMouseDown   bool
+	cornerClickPending bool
+	cornerMouseDown    bool
 
 	// Disc state
 	discActive        bool
@@ -636,7 +637,8 @@ func (e *EditorUI) isBusy() bool {
 		e.descreenPending ||
 		e.dustRemovalPending ||
 		e.autoContrastPend ||
-		e.savingImage
+		e.savingImage ||
+		e.cornerClickPending
 }
 
 func (e *EditorUI) postCropAvailable() bool {
@@ -718,6 +720,7 @@ func (e *EditorUI) beginTransition() uint64 {
 	e.dustRemovalPending = false
 	e.autoContrastPend = false
 	e.savingImage = false
+	e.cornerClickPending = false
 	if e.app != nil {
 		e.app.CancelTouchup()
 		e.app.CancelCornerDetect()
@@ -1254,6 +1257,12 @@ func (e *EditorUI) handleCornerClick(pt image.Point, custom bool) {
 		return
 	}
 	gen := e.transitionGen
+	e.cornerClickPending = true
+	wasFourth := e.cornerCount >= 3
+	if wasFourth {
+		e.loading = true
+		e.loadingMessage = "Applying perspective warp…"
+	}
 	e.runBackend(func() {
 		res, err := e.app.ClickCorner(ClickCornerRequest{
 			X:      pt.X,
@@ -1263,6 +1272,11 @@ func (e *EditorUI) handleCornerClick(pt image.Point, custom bool) {
 		e.postUI(func() {
 			if e.transitionGen != gen {
 				return
+			}
+			e.cornerClickPending = false
+			if wasFourth {
+				e.loading = false
+				e.loadingMessage = ""
 			}
 			if err != nil {
 				e.showError(err)
@@ -2578,6 +2592,9 @@ func (e *EditorUI) layoutRoot(gtx layout.Context) layout.Dimensions {
 								e.handleCanvasPointer(gtx, info, pe)
 							},
 							OnWheelFeather: func(deltaY float32) {
+								if e.mode != "disc" || !e.discActive || e.discRadius <= 0 || e.isBusy() {
+									return
+								}
 								if deltaY > 0 {
 									e.setFeatherSizeAndApply(e.featherSize - 2)
 								} else if deltaY < 0 {

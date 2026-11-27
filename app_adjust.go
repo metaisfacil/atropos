@@ -266,21 +266,42 @@ func (a *App) Crop(req CropRequest) (*ProcessResult, error) {
 		}
 		return &ProcessResult{Preview: preview, Width: b.Dx(), Height: b.Dy(), Message: "Image edge is already one pixel"}, nil
 	}
+	var insetDelta int
+	discLive := a.discEditing()
+	if discLive {
+		switch req.Direction {
+		case "top":
+			insetDelta = a.discScaledLength(r.Min.Y-b.Min.Y, true)
+		case "bottom":
+			insetDelta = a.discScaledLength(b.Max.Y-r.Max.Y, true)
+		case "left":
+			insetDelta = a.discScaledLength(r.Min.X-b.Min.X, false)
+		case "right":
+			insetDelta = a.discScaledLength(b.Max.X-r.Max.X, false)
+		}
+		if insetDelta <= 0 {
+			preview, err := a.imagePreviewURL(a.warpedImage)
+			if err != nil {
+				return nil, err
+			}
+			return &ProcessResult{Preview: preview, Width: b.Dx(), Height: b.Dy(), Message: "Crop amount is smaller than one source pixel", Changed: false}, nil
+		}
+	}
 	descreenReset := a.descreenResultImage != nil
 	a.saveUndo()
 
-	if a.discEditing() {
+	if discLive {
 		// Edge crops are disc insets (in unscaled render pixels), so the disc
 		// stays live. Unscaled, the direct crop below is exactly the redraw.
 		switch req.Direction {
 		case "top":
-			a.discCropInsets.top += a.discScaledLength(r.Min.Y-b.Min.Y, true)
+			a.discCropInsets.top += insetDelta
 		case "bottom":
-			a.discCropInsets.bottom += a.discScaledLength(b.Max.Y-r.Max.Y, true)
+			a.discCropInsets.bottom += insetDelta
 		case "left":
-			a.discCropInsets.left += a.discScaledLength(r.Min.X-b.Min.X, false)
+			a.discCropInsets.left += insetDelta
 		case "right":
-			a.discCropInsets.right += a.discScaledLength(b.Max.X-r.Max.X, false)
+			a.discCropInsets.right += insetDelta
 		}
 		if !a.discScale.identity() {
 			result, err := a.redrawDisc()
@@ -288,6 +309,7 @@ func (a *App) Crop(req CropRequest) (*ProcessResult, error) {
 				return nil, err
 			}
 			result.DescreenReset = descreenReset
+			result.Changed = true
 			return result, nil
 		}
 	}
@@ -298,7 +320,7 @@ func (a *App) Crop(req CropRequest) (*ProcessResult, error) {
 		return nil, err
 	}
 	nb := a.warpedImage.Bounds()
-	return &ProcessResult{Preview: preview, Width: nb.Dx(), Height: nb.Dy(), DescreenReset: descreenReset}, nil
+	return &ProcessResult{Preview: preview, Width: nb.Dx(), Height: nb.Dy(), DescreenReset: descreenReset, Changed: true}, nil
 }
 
 // Rotate applies a 90-degree rotation to the warped image.

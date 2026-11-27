@@ -28,6 +28,9 @@ func optimisticCropDimensions(dims image.Point, direction string, amount int) (i
 	default:
 		return image.Point{}, false
 	}
+	if out == dims {
+		return dims, false
+	}
 	return out, true
 }
 
@@ -141,11 +144,14 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 	if shortcutMod && lower == "o" {
+		if e.loadingFull || e.savingImage {
+			return
+		}
 		e.handleLoadImage()
 		return
 	}
 	if shortcutMod && lower == "v" {
-		if e.anyEditorFocused {
+		if e.anyEditorFocused || e.loadingFull || e.savingImage {
 			return
 		}
 		e.handlePasteImage()
@@ -177,9 +183,10 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		copyRect = e.normalRect
 	}
 	if shortcutMod && lower == "c" {
-		if e.anyEditorFocused {
+		if e.anyEditorFocused || e.isBusy() {
 			return
 		}
+		gen := e.transitionGen
 		rect := rectI{X1: 0, Y1: 0, X2: e.realImageDims.X, Y2: e.realImageDims.Y}
 		hasSub := copyRect != nil
 		if hasSub {
@@ -192,6 +199,9 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		e.runBackend(func() {
 			msg, err := e.app.CopySelectionToClipboard(sel)
 			e.postUI(func() {
+				if e.transitionGen != gen {
+					return
+				}
 				if err != nil {
 					e.showError(err)
 					return
@@ -215,23 +225,39 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		if e.ctrlDrag != nil || e.shiftDrag != nil || e.optimisticCrop != nil {
 			return
 		}
+		if !e.touchupPending && e.isBusy() {
+			return
+		}
+		if e.touchupPending && (e.loading || e.loadingFull || e.savingImage || e.detectingCorners || e.descreenPending || e.dustRemovalPending || e.autoContrastPend || e.cornerClickPending) {
+			return
+		}
 		if lower == "y" {
 			e.handleHistory(true)
 			return
 		}
 		if e.mode == "corner" && e.cornerCount > 0 && e.cornerCount < 4 {
-			newCount := e.cornerCount - 1
+			if e.touchupPending {
+				e.handleHistory(false)
+				return
+			}
+			gen := e.transitionGen
 			e.runBackend(func() {
-				_ = e.app.UndoLastCorner()
+				remaining := e.app.UndoLastCorner()
 				e.postUI(func() {
-					e.cornerCount = newCount
-					if len(e.selectedCornerPts) > 0 {
-						e.selectedCornerPts = e.selectedCornerPts[:len(e.selectedCornerPts)-1]
+					if e.transitionGen != gen {
+						return
 					}
-					if newCount == 0 {
+					if remaining < 0 {
+						remaining = 0
+					}
+					e.cornerCount = remaining
+					if len(e.selectedCornerPts) > remaining {
+						e.selectedCornerPts = e.selectedCornerPts[:remaining]
+					}
+					if remaining == 0 {
 						e.showStatus("Corner selection cleared — click to select corners")
 					} else {
-						e.showStatus(fmt.Sprintf("Corner %d of 4 selected", newCount))
+						e.showStatus(fmt.Sprintf("Corner %d of 4 selected", remaining))
 					}
 				})
 			})
@@ -241,7 +267,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 
-	if e.anyEditorFocused {
+	if e.anyEditorFocused || e.isBusy() {
 		return
 	}
 
@@ -251,6 +277,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 			step = 20
 		}
 		applyShift := func(visDx, visDy int) {
+			gen := e.transitionGen
 			rad := e.discRotation * math.Pi / 180
 			cos := math.Cos(rad)
 			sin := math.Sin(rad)
@@ -259,6 +286,9 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 			e.runBackend(func() {
 				res, err := e.app.ShiftDisc(ShiftDiscRequest{DX: dx, DY: dy, Nudge: true})
 				e.postUI(func() {
+					if e.transitionGen != gen {
+						return
+					}
 					if err != nil {
 						e.showError(err)
 						return
@@ -293,11 +323,15 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 			return
 		}
 		if lower == "y" && ke.Modifiers == 0 {
+			gen := e.transitionGen
 			info := e.mainViewport.LastLayout
 			imgPt := displayToImage(float64(e.mousePos.X), float64(e.mousePos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
 			e.runBackend(func() {
 				res, err := e.app.GetPixelColor(PixelColorRequest{X: imgPt.X, Y: imgPt.Y})
 				e.postUI(func() {
+					if e.transitionGen != gen {
+						return
+					}
 					if err != nil {
 						e.showError(err)
 						return
@@ -356,27 +390,41 @@ func (e *EditorUI) resolveSpatialKey(name string) string {
 }
 
 func (e *EditorUI) setFeatherSizeAndApply(size int) {
+	if e.app == nil || e.isBusy() {
+		return
+	}
+	gen := e.transitionGen
 	e.featherSize = clamp(size, 0, 100)
 	e.runBackend(func() {
 		res, err := e.app.SetFeatherSize(FeatherSizeRequest{Size: e.featherSize})
 		e.postUI(func() {
+			if e.transitionGen != gen {
+				return
+			}
 			if err != nil {
 				e.showError(err)
 				return
 			}
-			if res.Preview != "" {
-				e.setPreview(res.Preview)
+			if res != nil {
+				if res.Preview != "" {
+					e.setPreview(res.Preview)
+				}
+				if res.Width > 0 && res.Height > 0 {
+					e.realImageDims = image.Pt(res.Width, res.Height)
+				}
+				if res.DescreenReset {
+					e.useDescreenTool = false
+				}
 			}
-			if res.Width > 0 && res.Height > 0 {
-				e.realImageDims = image.Pt(res.Width, res.Height)
+			if e.discActive {
+				e.unsavedChanges = true
 			}
-			e.unsavedChanges = true
 		})
 	})
 }
 
 func (e *EditorUI) applyOptimisticKeyboardCrop(direction string) {
-	if e.optimisticCrop != nil || e.preview == "" {
+	if e.app == nil || e.isBusy() || e.optimisticCrop != nil || e.preview == "" {
 		return
 	}
 	amt := e.settings.CropEdgePixels
@@ -388,27 +436,46 @@ func (e *EditorUI) applyOptimisticKeyboardCrop(direction string) {
 		return
 	}
 	srcDims := e.realImageDims
+	clampedAmt := srcDims.X - target.X
+	if direction == "top" || direction == "bottom" {
+		clampedAmt = srcDims.Y - target.Y
+	}
+	gen := e.transitionGen
 	pending := &optimisticCropState{
 		Source:     e.preview,
 		SourceDims: srcDims,
 		TargetDims: target,
 		Direction:  direction,
-		Amount:     amt,
+		Amount:     clampedAmt,
 	}
 	e.optimisticCrop = pending
 	e.realImageDims = target
 	e.runBackend(func() {
 		res, err := e.app.Crop(CropRequest{Direction: direction, Amount: amt})
 		e.postUI(func() {
+			if e.transitionGen != gen {
+				return
+			}
 			if err != nil {
 				e.realImageDims = srcDims
 				e.optimisticCrop = nil
 				e.showError(err)
 				return
 			}
-			if res.Preview != "" {
-				e.setPreview(res.Preview)
+			if res == nil || res.Preview == "" || res.Preview == pending.Source {
+				e.optimisticCrop = nil
+				e.realImageDims = srcDims
+				if res != nil {
+					if res.Width > 0 && res.Height > 0 {
+						e.realImageDims = image.Pt(res.Width, res.Height)
+					}
+					if res.Message != "" {
+						e.showStatus(res.Message)
+					}
+				}
+				return
 			}
+			e.setPreview(res.Preview)
 			if res.Width > 0 && res.Height > 0 {
 				if res.Width != srcDims.X || res.Height != srcDims.Y {
 					e.clearGeometrySelections()
@@ -425,6 +492,10 @@ func (e *EditorUI) applyOptimisticKeyboardCrop(direction string) {
 }
 
 func (e *EditorUI) applyKeyboardRotate(ccw bool) {
+	if e.app == nil || e.isBusy() {
+		return
+	}
+	gen := e.transitionGen
 	e.loading = true
 	e.showStatus("Rotating…")
 	isDisc := e.mode == "disc" && e.discActive && e.discRadius > 0
@@ -445,6 +516,9 @@ func (e *EditorUI) applyKeyboardRotate(ccw bool) {
 			res, err = e.app.Rotate(RotateRequest{FlipCode: flip})
 		}
 		e.postUI(func() {
+			if e.transitionGen != gen {
+				return
+			}
 			e.loading = false
 			if err != nil {
 				e.showError(err)

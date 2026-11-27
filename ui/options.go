@@ -344,13 +344,17 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 			next := s
 			next.DiscCenterCutout = !s.DiscCenterCutout
 			e.saveSettings(next)
-			if e.discActive && e.app != nil {
+			if e.discActive && e.app != nil && !e.isBusy() {
+				gen := e.transitionGen
 				e.runBackend(func() {
 					res, err := e.app.SetDiscSettings(DiscSettings{
 						CenterCutout:  next.DiscCenterCutout,
 						CutoutPercent: next.DiscCutoutPercent,
 					})
 					e.postUI(func() {
+						if e.transitionGen != gen {
+							return
+						}
 						if err != nil {
 							e.showError(err)
 							return

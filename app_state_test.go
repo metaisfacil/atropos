@@ -121,3 +121,32 @@ func TestFailedFourthCornerPreservesHistoryAndSelection(t *testing.T) {
 		t.Fatal("failed warp changed image/history or kept phantom fourth pick")
 	}
 }
+
+func TestUpscaledDiscSubPixelCropDoesNotSaveUndo(t *testing.T) {
+	a := newTestApp(200, 200)
+	if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 100, CenterY: 100, Radius: 40}); err != nil {
+		t.Fatal(err)
+	}
+	// Resize upscales 4x -> 1 output pixel rounds to 0 source pixels (insetDelta == 0).
+	if _, err := a.ResizeImage(ResizeRequest{Width: 320, Height: 320}); err != nil {
+		t.Fatal(err)
+	}
+	beforeDepth := len(a.undoStack)
+	beforePreview, err := a.imagePreviewURL(a.warpedImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Crop(CropRequest{Direction: "left", Amount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Changed {
+		t.Fatal("expected sub-pixel crop on upscaled disc to report Changed=false")
+	}
+	if res.Preview != beforePreview {
+		t.Fatalf("expected sub-pixel no-op crop to return same preview URL: got %q want %q", res.Preview, beforePreview)
+	}
+	if len(a.undoStack) != beforeDepth {
+		t.Fatalf("sub-pixel no-op crop pushed undo entry: before=%d after=%d", beforeDepth, len(a.undoStack))
+	}
+}

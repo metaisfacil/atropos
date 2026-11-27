@@ -2316,3 +2316,231 @@ func TestStaleTouchupDoneIgnoredAcrossCancelAndModeSwitch(t *testing.T) {
 	}
 }
 
+type shortcutGuardStubBackend struct {
+	*gatedStubBackend
+	featherCalls    int
+	cornerCalls     int
+	undoCornerCount int
+	samePreviewCrop string
+}
+
+func (s *shortcutGuardStubBackend) Crop(req CropRequest) (*ProcessResult, error) {
+	if s.samePreviewCrop != "" {
+		return &ProcessResult{
+			Preview: s.samePreviewCrop,
+			Width:   10,
+			Height:  10,
+			Changed: false,
+			Message: "crop amount smaller than one source pixel",
+		}, nil
+	}
+	return s.stubBackend.Crop(req)
+}
+
+func (s *shortcutGuardStubBackend) SetFeatherSize(req FeatherSizeRequest) (*ProcessResult, error) {
+	s.waitGate()
+	s.featherCalls++
+	return s.stubBackend.SetFeatherSize(req)
+}
+
+func (s *shortcutGuardStubBackend) ShiftDisc(req ShiftDiscRequest) (*ProcessResult, error) {
+	s.waitGate()
+	return &ProcessResult{
+		Preview:     "/preview/shifted-disc.jpg",
+		Message:     "shifted-disc",
+		Width:       100,
+		Height:      100,
+		DiscCenterX: 125,
+		DiscCenterY: 95,
+		DiscRadius:  50,
+	}, nil
+}
+
+func (s *shortcutGuardStubBackend) ClickCorner(req ClickCornerRequest) (*ClickCornerResult, error) {
+	s.waitGate()
+	s.cornerCalls++
+	return &ClickCornerResult{
+		SnappedX: req.X,
+		SnappedY: req.Y,
+		Count:    s.cornerCalls,
+	}, nil
+}
+
+func (s *shortcutGuardStubBackend) UndoLastCorner() int {
+	return s.undoCornerCount
+}
+
+func TestOptimisticCropOnOnePixelEdgeDoesNotWedge(t *testing.T) {
+	sb := &shortcutGuardStubBackend{gatedStubBackend: &gatedStubBackend{stubBackend: newStubBackend()}}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "one_px_crop.png", 10, 10)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	onePx := image.NewNRGBA(image.Rect(0, 0, 1, 10))
+	sb.current = onePx
+	ui.canRecrop = true
+	ui.realImageDims = image.Pt(1, 10)
+	ui.setPreview(sb.registerPreview(onePx))
+
+	// Pressing 'A' (left crop) on 1px width must return early without wedging optimisticCrop.
+	ui.applyOptimisticKeyboardCrop("left")
+	if ui.optimisticCrop != nil || ui.unsavedChanges {
+		t.Fatalf("1px axis edge crop wedged or marked unsaved: opt=%v unsaved=%v", ui.optimisticCrop, ui.unsavedChanges)
+	}
+
+	// Even when dimensions > 1 (e.g. upscaled disc sub-pixel no-op), same Preview clears optimisticCrop cleanly.
+	ui.realImageDims = image.Pt(10, 10)
+	sb.current = image.NewNRGBA(image.Rect(0, 0, 10, 10))
+	sameURL := sb.registerPreview(sb.current)
+	sb.samePreviewCrop = sameURL
+	ui.setPreview(sameURL)
+	ui.applyOptimisticKeyboardCrop("left")
+	if ui.optimisticCrop != nil || ui.unsavedChanges || ui.realImageDims != image.Pt(10, 10) {
+		t.Fatalf("no-op crop with identical preview wedged optimisticCrop: opt=%v unsaved=%v dims=%v",
+			ui.optimisticCrop, ui.unsavedChanges, ui.realImageDims)
+	}
+}
+
+func TestShiftWheelOutsideDiscModeDoesNotMutateRedoOrUnsaved(t *testing.T) {
+	sb := &shortcutGuardStubBackend{gatedStubBackend: &gatedStubBackend{stubBackend: newStubBackend()}}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "wheel_guard.png", 240, 180)
+	ui.LoadFile(scan)
+	ui.SwitchMode("normal")
+	ui.SkipCrop()
+	ui.unsavedChanges = false
+
+	var router input.Router
+	var ops op.Ops
+	render := func() {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Source:      router.Source(),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(1280, 900)),
+			Now:         time.Now(),
+		}
+		ui.layoutRoot(gtx)
+		router.Frame(&ops)
+	}
+	sendShiftScroll := func() {
+		render()
+		pt := f32.Pt(700, 400)
+		router.Queue(pointer.Event{
+			Kind:      pointer.Scroll,
+			Source:    pointer.Mouse,
+			Position:  pt,
+			Modifiers: key.ModShift,
+			Scroll:    f32.Pt(0, -10),
+		})
+		render()
+	}
+
+	sendShiftScroll()
+	if sb.featherCalls != 0 || ui.unsavedChanges {
+		t.Fatalf("Shift+Wheel fired SetFeatherSize in normal mode: calls=%d unsaved=%v", sb.featherCalls, ui.unsavedChanges)
+	}
+	ui.SwitchMode("disc")
+	sendShiftScroll()
+	if sb.featherCalls != 0 || ui.unsavedChanges {
+		t.Fatalf("Shift+Wheel fired SetFeatherSize before disc was drawn: calls=%d unsaved=%v", sb.featherCalls, ui.unsavedChanges)
+	}
+	// Once disc is drawn, Shift+Wheel DOES adjust feather.
+	ui.applyDrawDisc(120, 90, 50)
+	sendShiftScroll()
+	if sb.featherCalls != 1 {
+		t.Fatalf("expected Shift+Wheel to adjust feather on active disc, got %d calls", sb.featherCalls)
+	}
+}
+
+func TestRapidCornerClicksAndUndoLastCornerStayInSync(t *testing.T) {
+	gb := &shortcutGuardStubBackend{
+		gatedStubBackend: &gatedStubBackend{stubBackend: newStubBackend()},
+		undoCornerCount:  1,
+	}
+	ui := NewEditorUI(gb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	flushBackend := func() {
+		t.Helper()
+		done := make(chan struct{})
+		ui.backendJobs <- func() { close(done) }
+		<-done
+		ui.drainUIQueue()
+	}
+
+	scan := writeTestScanPNG(t, "rapid_corners.png", 240, 180)
+	ui.loadFile(scan, false)
+	flushBackend()
+	flushBackend()
+
+	// Gate 4th corner click: isBusy() must block a rapid 5th click.
+	ui.cornerCount = 3
+	ui.selectedCornerPts = []image.Point{{10, 10}, {200, 10}, {200, 150}}
+	gate := make(chan struct{})
+	gb.gate = gate
+	ui.handleCornerClick(image.Pt(10, 150), true)
+	if !ui.cornerClickPending || !ui.isBusy() {
+		close(gate)
+		flushBackend()
+		t.Fatalf("expected cornerClickPending and isBusy on 4th click: pending=%v busy=%v", ui.cornerClickPending, ui.isBusy())
+	}
+	ui.handleCornerClick(image.Pt(12, 140), true)
+	close(gate)
+	flushBackend()
+	if gb.cornerCalls != 1 {
+		t.Fatalf("expected 5th click blocked while 4th in flight, got %d ClickCorner calls", gb.cornerCalls)
+	}
+
+	// UndoLastCorner syncs UI cornerCount to authoritative backend return value.
+	gb.gate = nil
+	ui.cornerCount = 3
+	ui.selectedCornerPts = []image.Point{{10, 10}, {200, 10}, {200, 150}}
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Z"), Modifiers: key.ModShortcut, State: key.Press})
+	flushBackend()
+	if ui.cornerCount != 1 || len(ui.selectedCornerPts) != 1 {
+		t.Fatalf("UndoLastCorner did not adopt backend count 1: count=%d pts=%d", ui.cornerCount, len(ui.selectedCornerPts))
+	}
+}
+
+func TestStaleShortcutCallbacksIgnoredAfterModeSwitch(t *testing.T) {
+	gb := &shortcutGuardStubBackend{gatedStubBackend: &gatedStubBackend{stubBackend: newStubBackend()}}
+	ui := NewEditorUI(gb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	flushBackend := func() {
+		t.Helper()
+		done := make(chan struct{})
+		ui.backendJobs <- func() { close(done) }
+		<-done
+		ui.drainUIQueue()
+	}
+
+	scan := writeTestScanPNG(t, "stale_shortcut.png", 240, 180)
+	ui.SwitchMode("disc")
+	ui.loadFile(scan, false)
+	flushBackend()
+	ui.applyDrawDisc(120, 90, 50)
+	flushBackend()
+	ui.unsavedChanges = false
+
+	gate := make(chan struct{})
+	gb.gate = gate
+	ui.handleEditorKeyDown(key.Event{Name: key.NameRightArrow, State: key.Press})
+	ui.handleModeSwitch("normal")
+	close(gate)
+	flushBackend()
+
+	if ui.discActive || ui.unsavedChanges || ui.preview == "/preview/shifted-disc.jpg" || ui.statusText == "shifted-disc" {
+		t.Fatalf("stale ShiftDisc callback leaked into normal mode: discActive=%v unsaved=%v preview=%q status=%q",
+			ui.discActive, ui.unsavedChanges, ui.preview, ui.statusText)
+	}
+}
+
