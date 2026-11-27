@@ -169,7 +169,10 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 
-	copyRect := e.adjustmentRect
+	var copyRect *rectI
+	if e.adjustmentSelectionActive {
+		copyRect = e.adjustmentRect
+	}
 	if copyRect == nil && e.mode == "normal" && !e.cropSkipped {
 		copyRect = e.normalRect
 	}
@@ -407,6 +410,9 @@ func (e *EditorUI) applyOptimisticKeyboardCrop(direction string) {
 				e.setPreview(res.Preview)
 			}
 			if res.Width > 0 && res.Height > 0 {
+				if res.Width != srcDims.X || res.Height != srcDims.Y {
+					e.clearGeometrySelections()
+				}
 				e.realImageDims = image.Pt(res.Width, res.Height)
 			}
 			if res.DescreenReset {
@@ -457,6 +463,7 @@ func (e *EditorUI) applyKeyboardRotate(ccw bool) {
 					e.useDescreenTool = false
 				}
 			}
+			e.clearGeometrySelections()
 			e.unsavedChanges = true
 			e.showStatus("")
 			e.flushPendingSave()

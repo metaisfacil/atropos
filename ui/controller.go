@@ -777,6 +777,20 @@ func (e *EditorUI) clearAdjustmentSelection() {
 	e.adjustmentMoveDrag = nil
 }
 
+func (e *EditorUI) clearGeometrySelections() {
+	e.adjustmentRect = nil
+	e.adjustmentDragActive = false
+	e.adjustmentDragKind = "none"
+	e.adjustmentDragPending = false
+	e.adjustmentHandleDrag = ""
+	e.adjustmentMoveDrag = nil
+	e.normalRect = nil
+	e.normalDragKind = "none"
+	e.normalDragPending = false
+	e.normalHandleDrag = ""
+	e.normalMoveDrag = nil
+}
+
 func (e *EditorUI) clearTouchupState() {
 	e.useTouchupTool = false
 	e.touchupStrokes = nil
@@ -1373,6 +1387,7 @@ func (e *EditorUI) applyStraightEdgeRotate(angleDeg float64) {
 				return
 			}
 			e.syncDiscResponse(res)
+			e.clearGeometrySelections()
 			e.unsavedChanges = true
 		})
 	})
@@ -1453,6 +1468,7 @@ func (e *EditorUI) handleDiscRadiusCommit(radius int) {
 				return
 			}
 			e.syncDiscResponse(res)
+			e.clearGeometrySelections()
 			e.unsavedChanges = true
 		})
 	})
@@ -1997,6 +2013,9 @@ func (e *EditorUI) handleTrimBorders() {
 			if res != nil {
 				e.setPreview(res.Preview)
 				if res.Width > 0 && res.Height > 0 {
+					if res.Width != e.realImageDims.X || res.Height != e.realImageDims.Y {
+						e.clearGeometrySelections()
+					}
 					e.realImageDims = image.Pt(res.Width, res.Height)
 				}
 				if res.DescreenReset {
@@ -2192,6 +2211,7 @@ func (e *EditorUI) handleResizeApply(w, h int) {
 				}
 				e.showStatus(res.Message)
 			}
+			e.clearGeometrySelections()
 			e.unsavedChanges = true
 		})
 	})

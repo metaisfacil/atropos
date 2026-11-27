@@ -503,7 +503,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 
 		if e.useTouchupTool {
 			imgPt := displayToImage(float64(dispPos.X), float64(dispPos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
-			if e.adjustmentRect != nil && !isPointInRectI(*e.adjustmentRect, imgPt) {
+			if e.adjustmentSelectionActive && e.adjustmentRect != nil && !isPointInRectI(*e.adjustmentRect, imgPt) {
 				return
 			}
 			gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})

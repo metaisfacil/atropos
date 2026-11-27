@@ -121,7 +121,6 @@ func (e *EditorUI) layoutAdjustmentsBody(gtx layout.Context) layout.Dimensions {
 			e.useDescreenTool = false
 			e.useDustRemovalTool = false
 			e.useStraightEdgeTool = false
-			e.adjustmentSelectionActive = false
 		} else {
 			e.touchupStrokes = nil
 			e.touchupCursor = nil

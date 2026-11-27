@@ -2086,3 +2086,133 @@ func TestSkipCropBlocksCanvasCropGesturesAcrossAllModes(t *testing.T) {
 	}
 }
 
+type touchupCopyStubBackend struct {
+	*stubBackend
+	lastCopiedSel AdjustmentSelection
+	copiedCalls   int
+	resizeImg     *image.NRGBA
+}
+
+func (s *touchupCopyStubBackend) CopySelectionToClipboard(sel AdjustmentSelection) (string, error) {
+	s.copiedCalls++
+	s.lastCopiedSel = sel
+	return "Copied", nil
+}
+
+func (s *touchupCopyStubBackend) ResizeImage(req ResizeRequest) (*ProcessResult, error) {
+	s.resizeImg = image.NewNRGBA(image.Rect(0, 0, req.Width, req.Height))
+	s.current = s.resizeImg
+	return s.cleanResult("Resized"), nil
+}
+
+func (s *touchupCopyStubBackend) TrimBorders() (*ProcessResult, error) {
+	s.current = image.NewNRGBA(image.Rect(0, 0, 90, 70))
+	return s.cleanResult("Trimmed"), nil
+}
+
+func (s *touchupCopyStubBackend) Crop(req CropRequest) (*ProcessResult, error) {
+	b := s.current.Bounds()
+	w, h := max(1, b.Dx()-max(1, req.Amount)), max(1, b.Dy()-max(1, req.Amount))
+	if req.Direction == "left" || req.Direction == "right" {
+		h = b.Dy()
+	} else {
+		w = b.Dx()
+	}
+	s.current = image.NewNRGBA(image.Rect(0, 0, w, h))
+	return s.cleanResult("Cropped"), nil
+}
+
+func TestTouchupPreservesAdjustmentSelectionAndClearsStaleGeometryRects(t *testing.T) {
+	sb := newStubBackend()
+	tb := &touchupCopyStubBackend{stubBackend: sb}
+	ui := NewEditorUI(tb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "adj_touchup.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	ui.ApplyNormalCrop(20, 20, 140, 120)
+
+	// Activate Selection + draw rect, then toggle Touch-up via UI button click.
+	ui.accAdjustmentsOpen = true
+	ui.adjustmentSelectionActive = true
+	ui.adjustmentRect = &rectI{X1: 10, Y1: 10, X2: 60, Y2: 60}
+
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(360, 700)),
+		Now:         time.Now(),
+	}
+	ui.btnTouchupToggle.Click()
+	ui.overlays.beginFrame(gtx)
+	ui.layoutAdjustmentsBody(gtx)
+	ui.overlays.layoutOverlayPass(gtx)
+
+	if !ui.useTouchupTool || !ui.adjustmentSelectionActive {
+		t.Fatalf("expected both useTouchupTool and adjustmentSelectionActive true: touchup=%v sel=%v",
+			ui.useTouchupTool, ui.adjustmentSelectionActive)
+	}
+	if ui.activeSelection() == nil || ui.mainVisualState().AdjustmentRect == nil {
+		t.Fatal("expected activeSelection and visual AdjustmentRect to remain visible under Touch-up")
+	}
+
+	info := viewportLayoutInfo{StageWidth: 120, StageHeight: 100, StageDims: image.Pt(120, 100), ViewportW: 120, ViewportH: 100}
+	// Click outside selection -> must be ignored.
+	ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Press, Buttons: pointer.ButtonPrimary, Position: f32.Pt(90, 90)})
+	if ui.touchupDragging {
+		t.Fatal("touch-up outside active selection should be ignored")
+	}
+	// Click inside selection -> starts touch-up stroke.
+	ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Press, Buttons: pointer.ButtonPrimary, Position: f32.Pt(30, 30)})
+	if !ui.touchupDragging {
+		t.Fatal("touch-up inside active selection did not start stroke")
+	}
+	ui.cancelActiveCanvasDrag()
+
+	// Disable selection toggle -> clears rect; outside click works and Ctrl+C copies full image (not stale rect).
+	ui.btnSelToggle.Click()
+	ops.Reset()
+	ui.overlays.beginFrame(gtx)
+	ui.layoutAdjustmentsAccordion(gtx, 400)
+	ui.overlays.layoutOverlayPass(gtx)
+	if ui.adjustmentSelectionActive || ui.adjustmentRect != nil {
+		t.Fatalf("toggling selection off did not clear selection state: active=%v rect=%v", ui.adjustmentSelectionActive, ui.adjustmentRect)
+	}
+	ui.useTouchupTool = true
+	ui.handleCanvasPointer(gtx, info, pointer.Event{Kind: pointer.Press, Buttons: pointer.ButtonPrimary, Position: f32.Pt(90, 90)})
+	if !ui.touchupDragging {
+		t.Fatal("touch-up should work across full image once selection is turned off")
+	}
+	ui.cancelActiveCanvasDrag()
+
+	// Even if a stale adjustmentRect existed with selection inactive, Ctrl+C must copy full image.
+	ui.adjustmentSelectionActive = false
+	ui.adjustmentRect = &rectI{X1: 10, Y1: 10, X2: 20, Y2: 20}
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("C"), Modifiers: key.ModShortcut, State: key.Press})
+	if tb.copiedCalls == 0 || tb.lastCopiedSel.X1 != 0 || tb.lastCopiedSel.X2 != float64(ui.realImageDims.X) {
+		t.Fatalf("Ctrl+C used inactive adjustmentRect: calls=%d sel=%+v dims=%v", tb.copiedCalls, tb.lastCopiedSel, ui.realImageDims)
+	}
+
+	// Geometry changes clear adjustmentRect and normalRect while preserving adjustmentSelectionActive.
+	for _, fn := range []func(){
+		func() { ui.handleResizeApply(80, 70) },
+		func() { ui.handleTrimBorders() },
+		func() { ui.applyOptimisticKeyboardCrop("left") },
+		func() { ui.applyKeyboardRotate(false) },
+	} {
+		ui.adjustmentSelectionActive = true
+		ui.adjustmentRect = &rectI{X1: 1, Y1: 1, X2: 10, Y2: 10}
+		ui.normalRect = &rectI{X1: 2, Y1: 2, X2: 12, Y2: 12}
+		fn()
+		if ui.adjustmentRect != nil || ui.normalRect != nil {
+			t.Fatalf("geometry edit did not clear selection rects: adj=%v normal=%v", ui.adjustmentRect, ui.normalRect)
+		}
+		if !ui.adjustmentSelectionActive {
+			t.Fatal("geometry edit unexpectedly turned off adjustmentSelectionActive toggle")
+		}
+	}
+}
+
