@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"atropos/internal/raster"
 )
@@ -227,4 +229,70 @@ func BenchmarkBuildStrokeMask(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func TestTouchupConcurrentWithEditsAndSaveHasNoDataRace(t *testing.T) {
+	origFill := patchMatchFill
+	defer func() { patchMatchFill = origFill }()
+
+	entered := make(chan struct{}, 8)
+	patchMatchFill = func(ctx context.Context, src *image.NRGBA, mask *image.Alpha, patchSize, iterations int) (*image.NRGBA, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		time.Sleep(8 * time.Millisecond)
+		return raster.CloneNRGBA(src), nil
+	}
+
+	a := newTestApp(200, 200)
+	a.clipboardWriter = func(img *image.NRGBA, rect image.Rectangle) error { return nil }
+	if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 100, CenterY: 100, Radius: 50}); err != nil {
+		t.Fatal(err)
+	}
+
+	runStroke := func(reqID uint64) {
+		if _, err := a.TouchUpApplyStrokes(TouchUpStrokeRequest{
+			RequestID:  reqID,
+			Points:     []TouchUpPoint{{X: 40, Y: 40}},
+			BrushSize:  12,
+			PatchSize:  5,
+			Iterations: 1,
+		}); err != nil {
+			t.Fatalf("TouchUpApplyStrokes: %v", err)
+		}
+	}
+
+	// 1. Concurrent SaveImage, CopySelectionToClipboard, and DiscShiftPreview while touchup commits.
+	runStroke(1)
+	<-entered
+	outPath := filepath.Join(t.TempDir(), "concurrent_save.png")
+	if _, err := a.SaveImage(SaveRequest{OutputPath: outPath}); err != nil {
+		t.Fatalf("SaveImage: %v", err)
+	}
+	if _, err := a.CopySelectionToClipboard(AdjustmentSelection{X1: 0, Y1: 0, X2: 20, Y2: 20}); err != nil {
+		t.Fatalf("CopySelectionToClipboard: %v", err)
+	}
+	if _, err := a.DiscShiftPreview(); err != nil {
+		t.Fatalf("DiscShiftPreview: %v", err)
+	}
+	time.Sleep(25 * time.Millisecond)
+
+	// 2. Mutating ops (ShiftDisc, Crop, Undo) cancel in-flight touch-up cleanly without races.
+	runStroke(2)
+	<-entered
+	if _, err := a.ShiftDisc(ShiftDiscRequest{DX: 3, DY: 2}); err != nil {
+		t.Fatalf("ShiftDisc: %v", err)
+	}
+	runStroke(3)
+	<-entered
+	if _, err := a.Crop(CropRequest{Direction: "left", Amount: 2}); err != nil {
+		t.Fatalf("Crop: %v", err)
+	}
+	runStroke(4)
+	<-entered
+	if _, err := a.Undo(); err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	time.Sleep(25 * time.Millisecond)
 }

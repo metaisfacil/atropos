@@ -40,6 +40,7 @@ import (
 // clamped to the image bounds before the crop is applied.
 func (a *App) NormalCrop(req NormalCropRequest) (*ProcessResult, error) {
 	a.logf("NormalCrop: (%d,%d)–(%d,%d)", req.X1, req.Y1, req.X2, req.Y2)
+	a.cancelTouchup()
 	img := a.workingImage()
 	if img == nil {
 		return nil, fmt.Errorf("no image loaded")

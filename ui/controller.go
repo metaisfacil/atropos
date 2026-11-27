@@ -202,6 +202,9 @@ type EditorUI struct {
 	touchupDragging    bool
 	touchupResize      *touchupResizeDragState
 	touchupCursor      *touchupCursorState
+	touchupReqSeq      uint64
+	activeTouchupReqID uint64
+	activeTouchupGen   uint64
 	useStraightEdgeTool bool
 
 	// Main viewport & shared pointer state
@@ -703,6 +706,7 @@ func (e *EditorUI) setPreview(url string) {
 func (e *EditorUI) beginTransition() uint64 {
 	e.transitionGen++
 	e.detectGen++
+	e.activeTouchupReqID = 0
 	e.cancelActiveCanvasDrag()
 	e.clearDiscShiftLive()
 	e.loading = false
@@ -1866,6 +1870,12 @@ func (e *EditorUI) handleHistory(redo bool) {
 	if e.app == nil || !e.imageLoaded {
 		return
 	}
+	if e.touchupPending {
+		e.beginTransition()
+		e.touchupStrokes = nil
+		e.showStatus("Touch-up cancelled")
+		return
+	}
 	gen := e.beginTransition()
 	e.optimisticCrop = nil
 	e.adjustmentRect = nil
@@ -2222,8 +2232,13 @@ func (e *EditorUI) commitTouchup() {
 		return
 	}
 	gen := e.transitionGen
+	e.touchupReqSeq++
+	reqID := e.touchupReqSeq
+	e.activeTouchupReqID = reqID
+	e.activeTouchupGen = gen
 	pts := append([]TouchUpPoint(nil), e.touchupStrokes...)
 	req := TouchUpStrokeRequest{
+		RequestID:  reqID,
 		Points:     pts,
 		BrushSize:  e.brushSize,
 		PatchSize:  9,
@@ -2236,9 +2251,10 @@ func (e *EditorUI) commitTouchup() {
 		res, err := e.app.TouchUpApplyStrokes(req)
 		if err != nil {
 			e.postUI(func() {
-				if e.transitionGen != gen {
+				if e.transitionGen != gen || e.activeTouchupReqID != reqID {
 					return
 				}
+				e.activeTouchupReqID = 0
 				e.touchupPending = false
 				e.touchupStrokes = nil
 				e.showError(err)
@@ -2248,10 +2264,11 @@ func (e *EditorUI) commitTouchup() {
 		// Synchronous fallback for tests/headless paths where worker didn't return "running"
 		if res != nil && res.Message != "running" && res.Preview != "" {
 			e.postUI(func() {
-				if e.transitionGen != gen {
+				if e.transitionGen != gen || e.activeTouchupReqID != reqID {
 					return
 				}
 				e.onTouchupDone(touchUpDoneEvent{
+					RequestID:     reqID,
 					Preview:       res.Preview,
 					Message:       res.Message,
 					Width:         res.Width,
@@ -2264,6 +2281,13 @@ func (e *EditorUI) commitTouchup() {
 }
 
 func (e *EditorUI) onTouchupDone(ev touchUpDoneEvent) {
+	if ev.RequestID != 0 && (ev.RequestID != e.activeTouchupReqID || e.transitionGen != e.activeTouchupGen) {
+		return
+	}
+	if ev.RequestID == 0 && ev.Cancelled && !e.touchupPending {
+		return
+	}
+	e.activeTouchupReqID = 0
 	e.touchupPending = false
 	e.touchupStrokes = nil
 	if ev.Cancelled {

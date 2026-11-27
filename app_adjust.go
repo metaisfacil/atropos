@@ -234,6 +234,7 @@ func (a *App) stepHistory(redo bool) (*ProcessResult, error) {
 // Crop removes pixels from the specified edge of the warped image.
 func (a *App) Crop(req CropRequest) (*ProcessResult, error) {
 	a.logf("Crop: direction=%q amount=%d", req.Direction, req.Amount)
+	a.cancelTouchup()
 	if a.warpedImage == nil {
 		const msg = "Crop: no warped image"
 		a.logf(msg)
@@ -303,6 +304,7 @@ func (a *App) Crop(req CropRequest) (*ProcessResult, error) {
 // Rotate applies a 90-degree rotation to the warped image.
 func (a *App) Rotate(req RotateRequest) (*ProcessResult, error) {
 	a.logf("Rotate: flipCode=%d", req.FlipCode)
+	a.cancelTouchup()
 	if a.warpedImage == nil {
 		const msg = "Rotate: no warped image"
 		a.logf(msg)
@@ -343,6 +345,7 @@ func (a *App) Rotate(req RotateRequest) (*ProcessResult, error) {
 // ResizeImage applies an explicit width/height resize against the working image.
 func (a *App) ResizeImage(req ResizeRequest) (*ProcessResult, error) {
 	a.logf("ResizeImage: %dx%d", req.Width, req.Height)
+	a.cancelTouchup()
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")
 	}
@@ -404,6 +407,7 @@ func (a *App) ResizeImage(req ResizeRequest) (*ProcessResult, error) {
 // apply the same tonal adjustment and never silently revert it.
 func (a *App) AutoContrast(req AutoContrastRequest) (*ProcessResult, error) {
 	a.logf("AutoContrast")
+	a.cancelTouchup()
 
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")
@@ -514,6 +518,7 @@ func (a *App) AutoContrast(req AutoContrastRequest) (*ProcessResult, error) {
 // qualify as near-white or near-black.
 func (a *App) TrimBorders() (*ProcessResult, error) {
 	a.logf("TrimBorders")
+	a.cancelTouchup()
 	if a.warpedImage == nil {
 		const msg = "TrimBorders: no processed image"
 		a.logf(msg)
@@ -629,6 +634,7 @@ func (a *App) TrimBorders() (*ProcessResult, error) {
 //	fast — filter one luminance plane and preserve source chroma
 func (a *App) Descreen(req DescreenRequest) (*ProcessResult, error) {
 	a.logf("Descreen: thresh=%d radius=%d middle=%d highlight=%d fast=%t", req.Thresh, req.Radius, req.Middle, req.Highlight, req.Fast)
+	a.cancelTouchup()
 
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")
@@ -703,6 +709,7 @@ func (a *App) Descreen(req DescreenRequest) (*ProcessResult, error) {
 // postDiscBlack/White at the end of its pipeline.
 func (a *App) SetLevels(req SetLevelsRequest) (*ProcessResult, error) {
 	a.logf("SetLevels: black=%d white=%d", req.Black, req.White)
+	a.cancelTouchup()
 
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")

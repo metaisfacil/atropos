@@ -2216,3 +2216,103 @@ func TestTouchupPreservesAdjustmentSelectionAndClearsStaleGeometryRects(t *testi
 	}
 }
 
+type touchupHistoryStubBackend struct {
+	*stubBackend
+	cancelCalls int
+	undoCalls   int
+	redoCalls   int
+	lastReqID   uint64
+}
+
+func (s *touchupHistoryStubBackend) TouchUpApplyStrokes(req TouchUpStrokeRequest) (*ProcessResult, error) {
+	s.lastReqID = req.RequestID
+	return &ProcessResult{Message: "running"}, nil
+}
+
+func (s *touchupHistoryStubBackend) CancelTouchup() {
+	s.cancelCalls++
+}
+
+func (s *touchupHistoryStubBackend) Undo() (*ProcessResult, error) {
+	s.undoCalls++
+	return s.stubBackend.Undo()
+}
+
+func (s *touchupHistoryStubBackend) Redo() (*ProcessResult, error) {
+	s.redoCalls++
+	return s.stubBackend.Redo()
+}
+
+func TestUndoCancelsInFlightTouchupWithoutPoppingHistoryUI(t *testing.T) {
+	tb := &touchupHistoryStubBackend{stubBackend: newStubBackend()}
+	ui := NewEditorUI(tb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "undo_touchup_ui.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	ui.ApplyNormalCrop(20, 20, 140, 120)
+
+	ui.touchupStrokes = []TouchUpPoint{{X: 10, Y: 10}}
+	ui.commitTouchup()
+	if !ui.touchupPending {
+		t.Fatal("expected touchupPending=true after commitTouchup")
+	}
+
+	// Ctrl+Z while touchup is pending cancels touch-up WITHOUT calling backend Undo().
+	cancelsBefore := tb.cancelCalls
+	ui.Undo()
+	if tb.cancelCalls != cancelsBefore+1 || tb.undoCalls != 0 || ui.touchupPending {
+		t.Fatalf("Ctrl+Z during touchup: cancelDelta=%d undo=%d pending=%v", tb.cancelCalls-cancelsBefore, tb.undoCalls, ui.touchupPending)
+	}
+}
+
+func TestStaleTouchupDoneIgnoredAcrossCancelAndModeSwitch(t *testing.T) {
+	tb := &touchupHistoryStubBackend{stubBackend: newStubBackend()}
+	ui := NewEditorUI(tb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "stale_touchup_ui.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	ui.ApplyNormalCrop(20, 20, 140, 120)
+
+	// Start first touch-up, record its RequestID.
+	ui.touchupStrokes = []TouchUpPoint{{X: 10, Y: 10}}
+	ui.commitTouchup()
+	firstReqID := tb.lastReqID
+
+	// Cancel and immediately start a second touch-up.
+	ui.Undo()
+	ui.touchupStrokes = []TouchUpPoint{{X: 30, Y: 30}}
+	ui.commitTouchup()
+	secondReqID := tb.lastReqID
+	if secondReqID == firstReqID {
+		t.Fatal("expected distinct RequestIDs for sequential touch-ups")
+	}
+
+	// Late Cancelled event from the first touch-up must NOT clear second touch-up's pending state.
+	ui.onTouchupDone(touchUpDoneEvent{RequestID: firstReqID, Cancelled: true})
+	if !ui.touchupPending || ui.activeTouchupReqID != secondReqID {
+		t.Fatalf("late cancelled event clobbered active touch-up: pending=%v activeReq=%d", ui.touchupPending, ui.activeTouchupReqID)
+	}
+
+	// Switch mode before second touch-up completes; late completion must NOT overwrite new mode preview/dims/unsavedChanges.
+	ui.SwitchMode("disc")
+	discPreview := ui.preview
+	discDims := ui.realImageDims
+	ui.onTouchupDone(touchUpDoneEvent{
+		RequestID: secondReqID,
+		Preview:   "/__atropos/stale/999.jpg",
+		Width:     55,
+		Height:    44,
+		Message:   "Touch-up applied.",
+	})
+	if ui.preview != discPreview || ui.realImageDims != discDims || ui.unsavedChanges {
+		t.Fatalf("late touch-up completion overwrote switched mode state: preview=%q dims=%v unsaved=%v",
+			ui.preview, ui.realImageDims, ui.unsavedChanges)
+	}
+}
+

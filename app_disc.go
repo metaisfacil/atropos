@@ -94,6 +94,7 @@ func (a *App) refreshDiscWorkingCrop() {
 // values because this is a fresh disc with no post-commit adjustments yet.
 func (a *App) DrawDisc(req DiscDrawRequest) (*ProcessResult, error) {
 	a.logf("DrawDisc: center=(%d,%d) radius=%d", req.CenterX, req.CenterY, req.Radius)
+	a.cancelTouchup()
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")
 	}
@@ -263,6 +264,7 @@ func (a *App) redrawDisc() (*ProcessResult, error) {
 // current rotationAngle, so that Ctrl+Z restores both the image and the angle.
 func (a *App) StraightEdgeRotate(req StraightEdgeRotateRequest) (*ProcessResult, error) {
 	a.logf("StraightEdgeRotate: angleDeg=%.3f (cumulative before: %.3f)", req.AngleDeg, a.rotationAngle)
+	a.cancelTouchup()
 	if a.discRadius <= 0 {
 		return nil, fmt.Errorf("no disc defined")
 	}
@@ -277,6 +279,7 @@ func (a *App) StraightEdgeRotate(req StraightEdgeRotateRequest) (*ProcessResult,
 // the unbroken nudge run's step.
 func (a *App) RotateDisc(req DiscRotateRequest) (*ProcessResult, error) {
 	a.logf("RotateDisc: angle=%.2f nudge=%v (cumulative before: %.2f)", req.Angle, req.Nudge, a.rotationAngle)
+	a.cancelTouchup()
 	if a.discRadius <= 0 {
 		return nil, fmt.Errorf("no disc defined")
 	}
@@ -294,6 +297,7 @@ func (a *App) RotateDisc(req DiscRotateRequest) (*ProcessResult, error) {
 // Sampling from discBaseImage (rather than originalImage) means the colour
 // reflects any pre-disc tonal adjustments the user applied.
 func (a *App) GetPixelColor(req PixelColorRequest) (*ProcessResult, error) {
+	a.cancelTouchup()
 	a.redoStack = nil
 	a.logf("GetPixelColor: x=%d y=%d", req.X, req.Y)
 
@@ -326,6 +330,7 @@ func (a *App) GetPixelColor(req PixelColorRequest) (*ProcessResult, error) {
 // ShiftDisc moves the disc center by (dx,dy) pixels and re-renders.
 func (a *App) ShiftDisc(req ShiftDiscRequest) (*ProcessResult, error) {
 	a.logf("ShiftDisc: dx=%d dy=%d nudge=%v", req.DX, req.DY, req.Nudge)
+	a.cancelTouchup()
 	if a.discRadius <= 0 {
 		return nil, fmt.Errorf("no disc defined")
 	}
@@ -406,15 +411,12 @@ func (a *App) endDiscHistoryStep(nudge, inRun bool, err error) {
 // Pivot, MaskCenter, Width and Height are in unscaled render pixels; the UI
 // maps them to the stage per axis, which also accounts for an output scale.
 func (a *App) DiscShiftPreview() (*DiscShiftPreview, error) {
+	a.touchupMu.Lock()
 	if !a.discEditing() {
+		a.touchupMu.Unlock()
 		return nil, fmt.Errorf("no disc defined")
 	}
 	base := a.discBaseImage
-	source, err := a.imagePreviewURL(base)
-	if err != nil {
-		return nil, err
-	}
-
 	m := a.discSourceMapping()
 	pivotX, pivotY := m.resPivotX, m.resPivotY
 	// ApplyCircularMask measures from the centre pixel index.
@@ -423,31 +425,44 @@ func (a *App) DiscShiftPreview() (*DiscShiftPreview, error) {
 	cos, sin := m.cos, m.sin
 
 	bg := a.bgColor
-	if a.postDiscBlack != 0 || a.postDiscWhite != 255 {
+	black, white := a.postDiscBlack, a.postDiscWhite
+	centerX, centerY := a.discCenter.X, a.discCenter.Y
+	rotation := a.rotationAngle
+	radius := a.discRadius
+	feather := a.featherSize
+	cutout := a.discCutoutRadius()
+	out := a.discPreScaleSize()
+	a.touchupMu.Unlock()
+
+	source, err := a.imagePreviewURL(base)
+	if err != nil {
+		return nil, err
+	}
+
+	if black != 0 || white != 255 {
 		px := image.NewNRGBA(image.Rect(0, 0, 1, 1))
 		px.SetNRGBA(0, 0, color.NRGBA{R: bg.R, G: bg.G, B: bg.B, A: 255})
-		bg = imageops.ApplyLevels(px, a.postDiscBlack, a.postDiscWhite).NRGBAAt(0, 0)
+		bg = imageops.ApplyLevels(px, black, white).NRGBAAt(0, 0)
 	}
-	out := a.discPreScaleSize()
 	return &DiscShiftPreview{
 		Source:       source,
-		CenterX:      a.discCenter.X,
-		CenterY:      a.discCenter.Y,
+		CenterX:      centerX,
+		CenterY:      centerY,
 		SourcePivotX: m.srcPivotX,
 		SourcePivotY: m.srcPivotY,
 		PivotX:       pivotX,
 		PivotY:       pivotY,
 		MaskCenterX:  pivotX + cos*localX - sin*localY,
 		MaskCenterY:  pivotY + sin*localX + cos*localY,
-		Rotation:     a.rotationAngle,
-		Radius:       a.discRadius,
-		FeatherSize:  a.featherSize,
-		CutoutRadius: a.discCutoutRadius(),
+		Rotation:     rotation,
+		Radius:       radius,
+		FeatherSize:  feather,
+		CutoutRadius: cutout,
 		BgR:          bg.R,
 		BgG:          bg.G,
 		BgB:          bg.B,
-		LevelsBlack:  a.postDiscBlack,
-		LevelsWhite:  a.postDiscWhite,
+		LevelsBlack:  black,
+		LevelsWhite:  white,
 		Width:        out.X,
 		Height:       out.Y,
 	}, nil
@@ -457,6 +472,7 @@ func (a *App) DiscShiftPreview() (*DiscShiftPreview, error) {
 // Unlike SetFeatherSize, this intentionally changes the crop dimensions.
 func (a *App) SetFeatherRadius(req FeatherRadiusRequest) (*ProcessResult, error) {
 	a.logf("SetFeatherRadius: %d", req.Radius)
+	a.cancelTouchup()
 	if a.discRadius <= 0 {
 		return nil, fmt.Errorf("no disc defined")
 	}
@@ -469,6 +485,7 @@ func (a *App) SetFeatherRadius(req FeatherRadiusRequest) (*ProcessResult, error)
 
 // SetFeatherSize updates the inward feather width and re-renders the disc.
 func (a *App) SetFeatherSize(req FeatherSizeRequest) (*ProcessResult, error) {
+	a.cancelTouchup()
 	a.redoStack = nil
 	a.logf("SetFeatherSize: %d", req.Size)
 	if req.Size < 0 {
@@ -485,6 +502,7 @@ func (a *App) SetFeatherSize(req FeatherSizeRequest) (*ProcessResult, error) {
 
 // SetBackgroundColor sets the background colour for disc mode.
 func (a *App) SetBackgroundColor(r, g, b int) {
+	a.cancelTouchup()
 	a.redoStack = nil
 	a.logf("SetBackgroundColor: r=%d g=%d b=%d", r, g, b)
 	a.bgColor = color.NRGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 255}

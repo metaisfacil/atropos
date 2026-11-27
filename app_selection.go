@@ -41,7 +41,9 @@ func resolveAdjustmentSelection(selection *AdjustmentSelection, bounds image.Rec
 // directly to the native clipboard without modifying working image or undo
 // state. No image bytes cross the Wails bridge.
 func (a *App) CopySelectionToClipboard(selection AdjustmentSelection) (string, error) {
+	a.touchupMu.Lock()
 	src := a.workingImage()
+	a.touchupMu.Unlock()
 	if src == nil {
 		return "", fmt.Errorf("no image loaded")
 	}

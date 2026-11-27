@@ -11,6 +11,7 @@ import (
 // DustRemoval applies the dust-removal process to the current working image
 // as one undoable operation.
 func (a *App) DustRemoval(req DustRemovalRequest) (*ProcessResult, error) {
+	a.cancelTouchup()
 	level := strings.ToLower(strings.TrimSpace(req.Level))
 	a.logf("DustRemoval: level=%q dpi=%.2f", level, req.DPI)
 

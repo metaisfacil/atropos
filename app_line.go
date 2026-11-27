@@ -29,6 +29,7 @@ import (
 
 // AddLine records a line for line-based perspective correction.
 func (a *App) AddLine(req LineAddRequest) (*ProcessResult, error) {
+	a.cancelTouchup()
 	a.redoStack = nil
 	a.logf("AddLine: (%d,%d)-(%d,%d)", req.X1, req.Y1, req.X2, req.Y2)
 	a.lines = append(a.lines, []image.Point{
@@ -42,6 +43,7 @@ func (a *App) AddLine(req LineAddRequest) (*ProcessResult, error) {
 
 // ProcessLines calculates corner intersections and applies perspective correction.
 func (a *App) ProcessLines() (*ProcessResult, error) {
+	a.cancelTouchup()
 	a.logf("ProcessLines: lines=%d", len(a.lines))
 	if len(a.lines) != 4 {
 		return nil, fmt.Errorf("need exactly 4 lines")

@@ -101,10 +101,12 @@ func (a *App) SaveAllSettings(s AllSettings) error {
 	// Disc parameter edits branch redo; history synchronization supplies the
 	// parameters already restored in the backend and keeps redo intact.
 	if a.discCenterCutout != s.DiscCenterCutout || a.discCutoutPercent != s.DiscCutoutPercent {
+		a.cancelTouchup()
 		a.redoStack = nil
 	}
 
-	// Apply backend-relevant fields immediately.
+	// Apply backend-relevant fields immediately under touchupMu.
+	a.touchupMu.Lock()
 	a.touchupBackend = s.TouchupBackend
 	a.iopaintURL = s.IOPaintURL
 	a.warpFillMode = s.WarpFillMode
@@ -113,6 +115,7 @@ func (a *App) SaveAllSettings(s AllSettings) error {
 	}
 	a.discCenterCutout = s.DiscCenterCutout
 	a.discCutoutPercent = s.DiscCutoutPercent
+	a.touchupMu.Unlock()
 
 	// Persist to file.
 	path, err := settingsFilePath()
@@ -185,6 +188,7 @@ func (a *App) GetDiscSettings() DiscSettings {
 
 // SetDiscSettings updates the disc mode settings and re-renders any active disc.
 func (a *App) SetDiscSettings(settings DiscSettings) (*ProcessResult, error) {
+	a.cancelTouchup()
 	a.redoStack = nil
 	a.discCenterCutout = settings.CenterCutout
 	if settings.CutoutPercent >= 0 && settings.CutoutPercent <= 50 {

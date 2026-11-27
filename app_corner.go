@@ -765,6 +765,7 @@ func cornerSnapRadius(w, h int) float64 {
 // After 4 corners the perspective warp is performed automatically.
 // For clicks 1–3 no preview is returned — the frontend renders dots via SVG.
 func (a *App) ClickCorner(req ClickCornerRequest) (*ClickCornerResult, error) {
+	a.cancelTouchup()
 	a.redoStack = nil
 	a.logf("ClickCorner: x=%d y=%d custom=%v", req.X, req.Y, req.Custom)
 	if !a.imageLoaded {
@@ -842,21 +843,25 @@ func (a *App) ClickCorner(req ClickCornerRequest) (*ClickCornerResult, error) {
 
 // RestoreCornerOverlay returns the clean preview and cached detected corners for SVG overlay restoration when switching back to corner mode.
 func (a *App) RestoreCornerOverlay(req RestoreCornerOverlayRequest) (*ProcessResult, error) {
-	a.logf("RestoreCornerOverlay: %d cached corners", len(a.detectedCorners))
-	if len(a.detectedCorners) == 0 {
+	a.touchupMu.Lock()
+	detected := append([]image.Point(nil), a.detectedCorners...)
+	src := a.currentImage
+	a.touchupMu.Unlock()
+	a.logf("RestoreCornerOverlay: %d cached corners", len(detected))
+	if len(detected) == 0 {
 		return nil, fmt.Errorf("no cached corners")
 	}
-	preview, err := a.imagePreviewURL(a.currentImage)
+	preview, err := a.imagePreviewURL(src)
 	if err != nil {
 		return nil, err
 	}
-	b := a.currentImage.Bounds()
+	b := src.Bounds()
 	return &ProcessResult{
 		Preview: preview,
 		Width:   b.Dx(),
 		Height:  b.Dy(),
-		Message: fmt.Sprintf("Detected %d corners — click 4 corners", len(a.detectedCorners)),
-		Corners: a.detectedCorners,
+		Message: fmt.Sprintf("Detected %d corners — click 4 corners", len(detected)),
+		Corners: detected,
 	}, nil
 }
 
@@ -864,6 +869,7 @@ func (a *App) RestoreCornerOverlay(req RestoreCornerOverlayRequest) (*ProcessRes
 // in-progress selection without resetting the full state. It is a no-op if
 // no corners are currently selected. Returns the number of corners remaining.
 func (a *App) UndoLastCorner() int {
+	a.cancelTouchup()
 	a.redoStack = nil
 	if len(a.selectedCorners) > 0 {
 		a.selectedCorners = a.selectedCorners[:len(a.selectedCorners)-1]

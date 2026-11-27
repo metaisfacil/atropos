@@ -323,6 +323,7 @@ type TouchUpPoint struct {
 
 // TouchUpStrokeRequest is the compact brush representation sent by the UI.
 type TouchUpStrokeRequest struct {
+	RequestID  uint64               `json:"requestId,omitempty"`
 	Points     []TouchUpPoint       `json:"points"`
 	BrushSize  float64              `json:"brushSize"`
 	PatchSize  int                  `json:"patchSize"`
@@ -332,6 +333,7 @@ type TouchUpStrokeRequest struct {
 
 // TouchUpDoneEvent is the payload emitted when async touch-up completes or cancels.
 type TouchUpDoneEvent struct {
+	RequestID     uint64               `json:"requestId,omitempty"`
 	Cancelled     bool                 `json:"cancelled,omitempty"`
 	Error         string               `json:"error,omitempty"`
 	Preview       string               `json:"preview,omitempty"`

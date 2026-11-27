@@ -531,7 +531,7 @@ func (a *App) TouchUpApply(maskB64 string, patchSize int, iterations int) (*Proc
 			return nil, err
 		}
 	}
-	return a.startTouchup(srcImg, mask, patchSize, iterations, operationStarted)
+	return a.startTouchup(0, srcImg, mask, patchSize, iterations, operationStarted)
 }
 
 // TouchUpApplyStrokes rasterizes a compact image-space brush stroke directly
@@ -580,12 +580,12 @@ func (a *App) TouchUpApplyStrokes(request TouchUpStrokeRequest) (*ProcessResult,
 		return nil, err
 	}
 	a.logf("TouchUpApplyStrokes: mask=%v bytes=%d prepared in %s (total %s)", mask.Bounds(), len(mask.Pix), time.Since(phaseStarted), time.Since(started))
-	return a.startTouchup(srcImg, mask, request.PatchSize, request.Iterations, started)
+	return a.startTouchup(request.RequestID, srcImg, mask, request.PatchSize, request.Iterations, started)
 }
 
 // startTouchup registers cancellation, launches the fill, and returns without
 // holding up Wails' IPC queue. Completion is delivered via "touchup-done".
-func (a *App) startTouchup(srcImg *image.NRGBA, mask *image.Alpha, patchSize, iterations int, operationStarted time.Time) (*ProcessResult, error) {
+func (a *App) startTouchup(requestID uint64, srcImg *image.NRGBA, mask *image.Alpha, patchSize, iterations int, operationStarted time.Time) (*ProcessResult, error) {
 	a.cancelTouchup()
 	ctx, cancel := context.WithCancel(context.Background())
 	// A disc fill edits the disc source; what is shown is its redraw.
@@ -610,7 +610,10 @@ func (a *App) startTouchup(srcImg *image.NRGBA, mask *image.Alpha, patchSize, it
 			a.logf("TouchUpApply %d: finished outcome=%s backend=%s in %s", generation, outcome, backend, time.Since(operationStarted))
 		}()
 
-		emit := func(ev touchUpDoneEvent) { a.emitTouchupDone(ev) }
+		emit := func(ev touchUpDoneEvent) {
+			ev.RequestID = requestID
+			a.emitTouchupDone(ev)
+		}
 
 		var out *image.NRGBA
 		var fillErr error
