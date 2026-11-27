@@ -62,11 +62,15 @@ func (a *App) LoadImageFromClipboard() (*ImageInfo, error) {
 	a.setWindowTitle(AppBaseTitle() + " — [Clipboard Data]")
 	b := nrgba.Bounds()
 	a.logf("LoadImageFromClipboard: total %v, returning %dx%d, preview=%q", time.Since(t0), b.Dx(), b.Dy(), preview)
+	upperFormat := strings.ToUpper(format)
+	a.imageFormat = upperFormat
+	a.imageDPIX = 0
+	a.imageDPIY = 0
 	return &ImageInfo{
 		Width:                 b.Dx(),
 		Height:                b.Dy(),
 		Preview:               preview,
-		Format:                strings.ToUpper(format),
+		Format:                upperFormat,
 		DPIX:                  0,
 		DPIY:                  0,
 		SuggestedCornerParams: suggestCornerParams(b.Dx(), b.Dy()),

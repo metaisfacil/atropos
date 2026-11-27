@@ -100,9 +100,10 @@ type EditorUI struct {
 	realImageDims     image.Point
 	discSourceDims    image.Point
 	imageMeta         imageMetaState
-	cropSkipped       bool
-	canRecrop         bool
-	unsavedChanges    bool
+	cropSkipped          bool
+	canRecrop            bool
+	pendingPostCropReset bool
+	unsavedChanges       bool
 	optimisticCrop    *optimisticCropState
 	postSaveAfterSave func()
 
@@ -809,11 +810,10 @@ func (e *EditorUI) handlePasteImage() {
 	}
 	doPaste := func() {
 		gen := e.beginTransition()
-		e.resetImageState(true)
 		e.loading = true
 		e.loadingFull = true
 		e.loadingMessage = "Loading image from clipboard…"
-		e.showStatus("Loading image from clipboard…")
+		e.showStatus("Loading image from clipboard…" )
 		e.runBackend(func() {
 			info, err := e.app.LoadImageFromClipboard()
 			e.postUI(func() {
@@ -902,7 +902,6 @@ func (e *EditorUI) loadFile(filePath string, fromCompositor bool) {
 	}
 	doLoad := func() {
 		gen := e.beginTransition()
-		e.resetImageState(true)
 		e.loading = true
 		e.loadingFull = true
 		e.loadingMessage = "Loading image…"
@@ -949,6 +948,8 @@ func (e *EditorUI) applyLoadedImageInfo(info *ImageInfo, gen uint64) {
 		e.loadingMessage = ""
 		return
 	}
+	e.resetImageState(true)
+	e.pendingPostCropReset = false
 	e.mainViewport.ResetCache()
 	e.mainViewport.Zoom = 1
 	e.mainViewport.FitWidth = 0
@@ -1009,7 +1010,10 @@ func (e *EditorUI) handleModeSwitch(nextMode string) {
 		return
 	}
 
-	hadPostCrop := e.canRecrop || e.cropSkipped || e.discActive || e.linesProcessed || e.cornerCount >= 4
+	hadPostCrop := e.pendingPostCropReset || e.canRecrop || e.cropSkipped || e.discActive || e.linesProcessed || e.cornerCount >= 4
+	if hadPostCrop {
+		e.pendingPostCropReset = true
+	}
 	gen := e.beginTransition()
 	e.resetImageState(false)
 	// Before any crop every mode shows the same full scan, so zoom and scroll
@@ -1082,6 +1086,7 @@ func (e *EditorUI) handleModeSwitch(nextMode string) {
 				return
 			}
 			if hadPostCrop {
+				e.pendingPostCropReset = false
 				e.mainViewport.Zoom = 1
 				e.mainViewport.FitWidth = 0
 				e.mainViewport.ScrollX = 0
@@ -1701,11 +1706,22 @@ func (e *EditorUI) executeRecrop() {
 				return
 			}
 			e.resetImageState(true)
+			e.pendingPostCropReset = false
+			e.mainViewport.ResetCache()
 			if info != nil {
-				e.imageMeta = imageMetaState{InputDims: image.Pt(info.Width, info.Height)}
+				e.imageMeta = imageMetaState{
+					Format:    info.Format,
+					InputDims: image.Pt(info.Width, info.Height),
+					DPIX:      info.DPIX,
+					DPIY:      info.DPIY,
+				}
 				e.realImageDims = image.Pt(info.Width, info.Height)
 				e.discSourceDims = e.realImageDims
 				e.setPreview(info.Preview)
+				if e.settings.AutoCornerParams && info.SuggestedCornerParams.MinDistance > 0 {
+					e.minDistance = info.SuggestedCornerParams.MinDistance
+					e.maxCorners = info.SuggestedCornerParams.MaxCorners
+				}
 			}
 			e.unsavedChanges = true
 			e.mainViewport.Zoom = 1
@@ -1752,6 +1768,7 @@ func (e *EditorUI) handleResetAction() {
 			e.showError(err)
 			return
 		}
+		e.pendingPostCropReset = false
 		if hadPostCrop {
 			e.mainViewport.Zoom = 1
 			e.mainViewport.FitWidth = 0

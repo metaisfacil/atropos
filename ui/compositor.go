@@ -475,12 +475,9 @@ func (c *compositorModalState) handleLoadOutput(e *EditorUI) {
 			steps = ((c.rotationSteps % 4) + 4) % 4
 		}
 		gen := e.beginTransition()
-		e.resetImageState(true)
 		e.loading = true
 		e.loadingFull = true
 		e.loadingMessage = "Loading compositor output…"
-		e.compositorOpen = false
-		c.clearRotatedCache()
 		e.runBackend(func() {
 			info, err := e.app.CompositorLoadResult(CompositorLoadResultRequest{RotationSteps: steps})
 			e.postUI(func() {
@@ -494,6 +491,8 @@ func (c *compositorModalState) handleLoadOutput(e *EditorUI) {
 					e.showError(err)
 					return
 				}
+				e.compositorOpen = false
+				c.clearRotatedCache()
 				e.applyLoadedImageInfo(info, gen)
 			})
 		})

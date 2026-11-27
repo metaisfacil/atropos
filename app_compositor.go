@@ -285,6 +285,9 @@ func (a *App) CompositorLoadResult(req CompositorLoadResultRequest) (*ImageInfo,
 	a.currentImage = raster.CloneNRGBA(img)
 	a.imageLoaded = true
 	a.loadedFilePath = ""
+	a.imageFormat = ""
+	a.imageDPIX = 0
+	a.imageDPIY = 0
 	a.resetPipelineState()
 
 	preview, err := a.imagePreviewURL(a.currentImage)

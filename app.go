@@ -133,8 +133,11 @@ type App struct {
 	// Background color for disc mode
 	bgColor color.NRGBA
 
-	// Last loaded file path (for save dialog defaults)
+	// Last loaded file path and image metadata (for save dialog defaults & RecropImage)
 	loadedFilePath string
+	imageFormat    string
+	imageDPIX      float64
+	imageDPIY      float64
 
 	// Configuration
 	featherSize     int

@@ -1706,3 +1706,187 @@ func TestModeSwitchKeepsZoomUntilPostCrop(t *testing.T) {
 		t.Fatalf("post-crop switch kept the view: zoom=%v scroll=(%v,%v), want fit", v.Zoom, v.ScrollX, v.ScrollY)
 	}
 }
+
+func TestFailedLoadPasteAndCompositorPreserveCropState(t *testing.T) {
+	ui := newTestEditorUI(t)
+	scan := writeTestScanPNG(t, "keep_state.png", 240, 180)
+	ui.loadFile(scan, false)
+	ui.handleModeSwitch("disc")
+	ui.applyDrawDisc(120, 90, 50)
+	ui.unsavedChanges = false
+	wantPreview := ui.preview
+	wantDims := ui.realImageDims
+
+	// 1. Failed file load keeps DiscActive / CanRecrop / Preview intact.
+	ui.loadFile(filepath.Join(t.TempDir(), "missing.png"), false)
+	if ui.errorMessage == "" {
+		t.Fatal("expected error message after failed LoadFile")
+	}
+	ui.errorMessage = ""
+	if !ui.discActive || !ui.canRecrop || !ui.canSave() || ui.preview != wantPreview || ui.realImageDims != wantDims {
+		t.Fatalf("failed loadFile wiped UI state: disc=%v recrop=%v save=%v preview=%q dims=%v",
+			ui.discActive, ui.canRecrop, ui.canSave(), ui.preview, ui.realImageDims)
+	}
+
+	// 2. Failed clipboard paste keeps DiscActive / CanRecrop / Preview intact.
+	ui.handlePasteImage()
+	if ui.errorMessage == "" {
+		t.Fatal("expected error message after failed paste")
+	}
+	ui.errorMessage = ""
+	if !ui.discActive || !ui.canRecrop || !ui.canSave() || ui.preview != wantPreview || ui.realImageDims != wantDims {
+		t.Fatalf("failed handlePasteImage wiped UI state: disc=%v recrop=%v save=%v preview=%q dims=%v",
+			ui.discActive, ui.canRecrop, ui.canSave(), ui.preview, ui.realImageDims)
+	}
+
+	// 3. Failed compositor load keeps compositor open and main editor crop state intact.
+	ui.compositorState.open(ui)
+	ui.compositorState.previewURL = wantPreview
+	ui.compositorState.handleLoadOutput(ui)
+	if ui.errorMessage == "" || !ui.compositorOpen {
+		t.Fatalf("expected error and compositor to remain open: err=%q open=%v", ui.errorMessage, ui.compositorOpen)
+	}
+	ui.errorMessage = ""
+	ui.compositorOpen = false
+	if !ui.discActive || !ui.canRecrop || !ui.canSave() || ui.preview != wantPreview || ui.realImageDims != wantDims {
+		t.Fatalf("failed handleLoadOutput wiped UI state: disc=%v recrop=%v save=%v preview=%q dims=%v",
+			ui.discActive, ui.canRecrop, ui.canSave(), ui.preview, ui.realImageDims)
+	}
+}
+
+type resettableGatedStub struct {
+	*gatedStubBackend
+	fullImg *image.NRGBA
+}
+
+func (r *resettableGatedStub) ResetDisc() (*ProcessResult, error) {
+	r.waitGate()
+	if r.fullImg != nil {
+		r.current = r.fullImg
+	}
+	return r.stubBackend.ResetDisc()
+}
+
+func TestRapidDoubleModeSwitchFromPostCropResetsViewportAndDefersCorners(t *testing.T) {
+	scan := writeTestScanPNG(t, "double_switch.png", 240, 180)
+	gb := &resettableGatedStub{gatedStubBackend: &gatedStubBackend{stubBackend: newStubBackend()}}
+	ui := NewEditorUI(gb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	flushBackend := func() {
+		t.Helper()
+		done := make(chan struct{})
+		ui.backendJobs <- func() { close(done) }
+		<-done
+		ui.drainUIQueue()
+	}
+
+	ui.loadFile(scan, false)
+	flushBackend()
+	flushBackend()
+	gb.fullImg = gb.current
+	ui.handleModeSwitch("disc")
+	flushBackend()
+	ui.applyDrawDisc(120, 90, 50)
+	flushBackend()
+
+	var ops op.Ops
+	render := func() {
+		ops.Reset()
+		ui.layoutRoot(layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(1280, 900)),
+			Now:         time.Now(),
+		})
+	}
+	render()
+	ui.mainViewport.SetZoomKeepCenter(3)
+	render()
+
+	// Block backend reset while rapidly switching Disc -> Normal -> Corner.
+	gate := make(chan struct{})
+	gb.gate = gate
+	ui.handleModeSwitch("normal")
+	ui.handleModeSwitch("corner")
+
+	// While ResetNormal/ResetCorners is still pending, corner dots must NOT be painted over the cropped disc.
+	if ui.cornersDetected || len(ui.detectedCornerPts) != 0 {
+		close(gate)
+		flushBackend()
+		t.Fatalf("double switch synchronously painted full-scan corner dots over cropped image: detected=%v pts=%d",
+			ui.cornersDetected, len(ui.detectedCornerPts))
+	}
+	if !ui.pendingPostCropReset {
+		close(gate)
+		flushBackend()
+		t.Fatal("expected pendingPostCropReset=true during rapid double switch")
+	}
+
+	close(gate)
+	flushBackend()
+	render()
+	if ui.pendingPostCropReset {
+		t.Fatal("expected pendingPostCropReset cleared after backend switch completed")
+	}
+	if v := ui.mainViewport; v.Zoom != 1 || v.ScrollX != 0 || v.ScrollY != 0 {
+		t.Fatalf("double switch from post-crop kept zoom/scroll: zoom=%v scroll=(%v,%v), want fit",
+			v.Zoom, v.ScrollX, v.ScrollY)
+	}
+	if ui.realImageDims != image.Pt(240, 180) || !ui.cornersDetected {
+		t.Fatalf("expected full scan dims (240,180) and corners detected after switch, got dims=%v corners=%v",
+			ui.realImageDims, ui.cornersDetected)
+	}
+}
+
+type recropStubBackend struct {
+	*stubBackend
+	recropInfo *ImageInfo
+}
+
+func (r *recropStubBackend) RecropImage() (*ImageInfo, error) {
+	return r.recropInfo, nil
+}
+
+func TestExecuteRecropPreservesMetadataUpdatesCornerParamsAndResetsCache(t *testing.T) {
+	sb := newStubBackend()
+	rb := &recropStubBackend{stubBackend: sb}
+	ui := NewEditorUI(rb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "recrop_ui.png", 240, 180)
+	ui.LoadFile(scan)
+	ui.SwitchMode("normal")
+	ui.ApplyNormalCrop(10, 10, 110, 90)
+	croppedImg := image.NewNRGBA(image.Rect(0, 0, 100, 80))
+	sb.current = croppedImg
+	rb.recropInfo = &ImageInfo{
+		Width:                 100,
+		Height:                80,
+		Preview:               sb.registerPreview(croppedImg),
+		Format:                "TIFF",
+		DPIX:                  600,
+		DPIY:                  600,
+		SuggestedCornerParams: SuggestedCornerParams{MinDistance: 28, MaxCorners: 350},
+	}
+
+	ui.settings.AutoCornerParams = true
+	ui.minDistance = 999
+	ui.maxCorners = 123
+	ui.mainViewport.PresentedSource = "stale-key"
+	ui.mainViewport.activeEntry = &viewportRasterEntry{}
+
+	ui.executeRecrop()
+
+	if ui.imageMeta.Format != "TIFF" || ui.imageMeta.DPIX != 600 || ui.imageMeta.DPIY != 600 {
+		t.Fatalf("executeRecrop lost imageMeta: %+v", ui.imageMeta)
+	}
+	if ui.minDistance != 28 || ui.maxCorners != 350 {
+		t.Fatalf("executeRecrop did not apply SuggestedCornerParams: minDist=%d maxCorners=%d", ui.minDistance, ui.maxCorners)
+	}
+	if ui.mainViewport.PresentedSource != "" || ui.mainViewport.activeEntry != nil {
+		t.Fatalf("executeRecrop did not reset mainViewport cache: presented=%q activeEntry=%v", ui.mainViewport.PresentedSource, ui.mainViewport.activeEntry != nil)
+	}
+}
+

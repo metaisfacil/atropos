@@ -96,6 +96,9 @@ func (a *App) LoadImage(req LoadImageRequest) (*ImageInfo, error) {
 	a.setWindowTitle(AppBaseTitle() + " — " + name)
 
 	format, dpiX, dpiY := extractFileMeta(req.FilePath)
+	a.imageFormat = format
+	a.imageDPIX = dpiX
+	a.imageDPIY = dpiY
 	return &ImageInfo{
 		Width:                 b.Dx(),
 		Height:                b.Dy(),
@@ -326,11 +329,15 @@ func (a *App) LoadImageBytes(req LoadImageBytesRequest) (*ImageInfo, error) {
 		return "[Clipboard Data]"
 	}())
 
+	upperFormat := strings.ToUpper(format)
+	a.imageFormat = upperFormat
+	a.imageDPIX = 0
+	a.imageDPIY = 0
 	return &ImageInfo{
 		Width:                 b.Dx(),
 		Height:                b.Dy(),
 		Preview:               preview,
-		Format:                strings.ToUpper(format),
+		Format:                upperFormat,
 		DPIX:                  0,
 		DPIY:                  0,
 		SuggestedCornerParams: suggestCornerParams(b.Dx(), b.Dy()),
@@ -361,9 +368,13 @@ func (a *App) RecropImage() (*ImageInfo, error) {
 	b := a.currentImage.Bounds()
 	a.logf("RecropImage: new source is %dx%d", b.Dx(), b.Dy())
 	return &ImageInfo{
-		Width:   b.Dx(),
-		Height:  b.Dy(),
-		Preview: preview,
+		Width:                 b.Dx(),
+		Height:                b.Dy(),
+		Preview:               preview,
+		Format:                a.imageFormat,
+		DPIX:                  a.imageDPIX,
+		DPIY:                  a.imageDPIY,
+		SuggestedCornerParams: suggestCornerParams(b.Dx(), b.Dy()),
 	}, nil
 }
 

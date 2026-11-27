@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -302,4 +303,57 @@ func TestSkipCropThenResetReturnsToPreCropAcrossAllModes(t *testing.T) {
 		t.Fatalf("Corner ResetAction after warp did not return to pre-crop cleanly: %+v warped=%v", st, a.warpedImage != nil)
 	}
 }
+
+func TestFailedBackendLoadPreservesActiveDocumentState(t *testing.T) {
+	a, editor := newTestEditorWithBackend(t)
+	scan := writeUIIntegrationScanPNG(t, "active.png", 240, 180)
+	editor.SwitchMode("disc")
+	editor.LoadFile(scan)
+	editor.ApplyDrawDisc(120, 90, 50)
+	stBefore := editor.State()
+	orig := a.originalImage
+	warped := a.warpedImage
+
+	a.clipboardReader = func() (*image.NRGBA, string, error) {
+		return nil, "", fmt.Errorf("no image on clipboard")
+	}
+	if _, err := a.LoadImageFromClipboard(); err == nil {
+		t.Fatal("expected LoadImageFromClipboard error")
+	}
+	missing := filepath.Join(t.TempDir(), "does-not-exist.png")
+	if _, err := a.LoadImage(LoadImageRequest{FilePath: missing}); err == nil {
+		t.Fatal("expected LoadImage error")
+	}
+	stAfter := editor.State()
+	if a.originalImage != orig || a.warpedImage != warped {
+		t.Fatal("failed load mutated backend image state")
+	}
+	if !stAfter.DiscActive || !stAfter.CanRecrop || !stAfter.CanSave || stAfter.RealImageDims != stBefore.RealImageDims || stAfter.Preview != stBefore.Preview {
+		t.Fatalf("failed load altered UI crop state: before=%+v after=%+v", stBefore, stAfter)
+	}
+}
+
+func TestRecropPreservesMetadataAndUpdatesCornerParams(t *testing.T) {
+	a, editor := newTestEditorWithBackend(t)
+	scan := writeUIIntegrationScanPNG(t, "recrop_meta.png", 1200, 900)
+	editor.SwitchMode("normal")
+	editor.LoadFile(scan)
+	a.imageFormat = "TIFF"
+	a.imageDPIX = 600
+	a.imageDPIY = 600
+	editor.ApplyNormalCrop(100, 100, 300, 260)
+
+	info, err := a.RecropImage()
+	if err != nil {
+		t.Fatalf("RecropImage: %v", err)
+	}
+	if info.Format != "TIFF" || info.DPIX != 600 || info.DPIY != 600 {
+		t.Fatalf("RecropImage dropped metadata: format=%q dpi=(%v,%v)", info.Format, info.DPIX, info.DPIY)
+	}
+	wantParams := suggestCornerParams(200, 160)
+	if info.SuggestedCornerParams != wantParams {
+		t.Fatalf("RecropImage SuggestedCornerParams = %+v, want %+v", info.SuggestedCornerParams, wantParams)
+	}
+}
+
 
