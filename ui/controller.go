@@ -117,6 +117,7 @@ type EditorUI struct {
 	dustRemovalPending bool
 	autoContrastPend   bool
 	savingImage        bool
+	openingSaveDialog  bool
 	statusText         string
 	statusUpdatedAt    time.Time
 	statusOpacity      float32
@@ -638,6 +639,7 @@ func (e *EditorUI) isBusy() bool {
 		e.dustRemovalPending ||
 		e.autoContrastPend ||
 		e.savingImage ||
+		e.openingSaveDialog ||
 		e.cornerClickPending
 }
 
@@ -724,6 +726,7 @@ func (e *EditorUI) beginTransition() uint64 {
 	e.dustRemovalPending = false
 	e.autoContrastPend = false
 	e.savingImage = false
+	e.openingSaveDialog = false
 	e.cornerClickPending = false
 	if e.app != nil {
 		e.app.CancelTouchup()
@@ -2053,6 +2056,7 @@ func (e *EditorUI) handleTrimBorders() {
 			}
 			if res != nil {
 				e.setPreview(res.Preview)
+				changed := res.Changed || (res.Width > 0 && res.Height > 0 && (res.Width != e.realImageDims.X || res.Height != e.realImageDims.Y))
 				if res.Width > 0 && res.Height > 0 {
 					if res.Width != e.realImageDims.X || res.Height != e.realImageDims.Y {
 						e.clearGeometrySelections()
@@ -2067,9 +2071,11 @@ func (e *EditorUI) handleTrimBorders() {
 					e.useDescreenTool = false
 				}
 				e.showStatus(res.Message)
+				if changed {
+					e.invalidateDiscShiftLive()
+					e.unsavedChanges = true
+				}
 			}
-			e.invalidateDiscShiftLive()
-			e.unsavedChanges = true
 		})
 	})
 }
@@ -2199,9 +2205,11 @@ func (e *EditorUI) handleDustRemoval() {
 					e.whitePoint = 255
 				}
 				e.showStatus(res.Message)
+				if res.Changed {
+					e.invalidateDiscShiftLive()
+					e.unsavedChanges = true
+				}
 			}
-			e.invalidateDiscShiftLive()
-			e.unsavedChanges = true
 		})
 	})
 }
@@ -2387,12 +2395,19 @@ func (e *EditorUI) handleSaveImage(afterSave func()) {
 	if afterSave != nil {
 		e.postSaveAfterSave = afterSave
 	}
-	if e.savingImage {
+	if e.savingImage || e.openingSaveDialog {
 		return
 	}
+	gen := e.transitionGen
+	e.openingSaveDialog = true
 	e.runBackend(func() {
 		outPath, err := e.app.OpenSaveDialog()
 		e.postUI(func() {
+			e.openingSaveDialog = false
+			if e.transitionGen != gen || !e.canSave() {
+				e.postSaveAfterSave = nil
+				return
+			}
 			if err != nil {
 				e.postSaveAfterSave = nil
 				e.showError(err)
@@ -2402,32 +2417,36 @@ func (e *EditorUI) handleSaveImage(afterSave func()) {
 				e.postSaveAfterSave = nil
 				return
 			}
+			postCmd := e.settings.PostSaveCommand
+			runPost := e.settings.PostSaveEnabled && strings.TrimSpace(postCmd) != ""
+			if e.cliPostSaveEnabled && strings.TrimSpace(e.cliPostSaveCmd) != "" {
+				runPost = true
+				postCmd = e.cliPostSaveCmd
+			}
 			e.savingImage = true
 			e.loading = true
 			e.loadingMessage = "Saving image…"
 			e.runBackend(func() {
-				res, err := e.app.SaveImage(SaveRequest{OutputPath: outPath})
-				postCmd := e.settings.PostSaveCommand
-				runPost := e.settings.PostSaveEnabled && strings.TrimSpace(postCmd) != ""
-				if e.cliPostSaveEnabled && strings.TrimSpace(e.cliPostSaveCmd) != "" {
-					runPost = true
-					postCmd = e.cliPostSaveCmd
-				}
-				if err == nil && runPost {
-					if pErr := e.app.RunPostSaveCommand(postCmd, outPath); pErr != nil {
-						err = pErr
-					}
+				res, saveErr := e.app.SaveImage(SaveRequest{OutputPath: outPath})
+				var postErr error
+				if saveErr == nil && runPost {
+					postErr = e.app.RunPostSaveCommand(postCmd, outPath)
 				}
 				e.postUI(func() {
 					e.savingImage = false
 					e.loading = false
 					e.loadingMessage = ""
-					if err != nil {
+					if saveErr != nil {
 						e.postSaveAfterSave = nil
-						e.showError(err)
+						e.showError(saveErr)
 						return
 					}
 					e.unsavedChanges = false
+					if postErr != nil {
+						e.postSaveAfterSave = nil
+						e.showError(postErr)
+						return
+					}
 					if res != nil && res.Message != "" {
 						e.showStatus(res.Message)
 					} else {
@@ -2465,6 +2484,27 @@ func (e *EditorUI) handleCloseRequest() {
 		if e.win != nil {
 			e.win.Perform(system.ActionClose)
 		}
+		return
+	}
+	if !e.canSave() {
+		e.confirmDialog = &confirmDialogState{
+			Title:       "Unsaved Changes",
+			Message:     "You have uncropped changes that cannot be saved yet. Close without saving?",
+			YesLabel:    "Close without saving",
+			CancelLabel: "Cancel",
+			YesVariant:  btnDanger,
+			OnYes: func() {
+				e.confirmDialog = nil
+				e.allowClose = true
+				if e.win != nil {
+					e.win.Perform(system.ActionClose)
+				}
+			},
+			OnCancel: func() {
+				e.confirmDialog = nil
+			},
+		}
+		e.invalidate()
 		return
 	}
 	e.confirmDialog = &confirmDialogState{

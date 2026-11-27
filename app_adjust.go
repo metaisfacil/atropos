@@ -625,6 +625,7 @@ func (a *App) TrimBorders() (*ProcessResult, error) {
 		}
 		result.Message = fmt.Sprintf("Trimmed borders (top=%d, bottom=%d, left=%d, right=%d)", top, h-bottom, left, w-right)
 		result.DescreenReset = descreenReset
+		result.Changed = true
 		return result, nil
 	}
 	a.warpedImage = raster.CropNRGBA(img, image.Rect(left, top, right, bottom))
@@ -641,6 +642,7 @@ func (a *App) TrimBorders() (*ProcessResult, error) {
 		Width:         nb.Dx(),
 		Height:        nb.Dy(),
 		DescreenReset: descreenReset,
+		Changed:       true,
 	}, nil
 }
 

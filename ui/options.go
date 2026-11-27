@@ -447,14 +447,14 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 				return layoutCheckbox(gtx, e.th, &o.chkPostSaveEnabled, s.PostSaveEnabled, "Run command after saving", "", true)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return o.postSaveCmdIn.Layout(gtx, e.th, "Command template (use %s for output path)", s.PostSaveEnabled, &e.anyEditorFocused,
+				return o.postSaveCmdIn.Layout(gtx, e.th, "Command template (use %s or {path} for output path)", s.PostSaveEnabled, &e.anyEditorFocused,
 					func(v string) {
 						next := e.settings
 						next.PostSaveCommand = v
 						e.saveSettings(next)
 					}, nil)
 			}),
-			mutedNote("The saved output path is substituted for %s, or appended as an argument if %s is omitted."),
+			mutedNote("The saved output path is substituted for %s or {path}, or appended as an argument if omitted."),
 		)
 
 	case "debug":

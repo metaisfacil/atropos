@@ -144,14 +144,14 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 	if shortcutMod && lower == "o" {
-		if e.loadingFull || e.savingImage {
+		if e.loadingFull || e.savingImage || e.openingSaveDialog {
 			return
 		}
 		e.handleLoadImage()
 		return
 	}
 	if shortcutMod && lower == "v" {
-		if e.anyEditorFocused || e.loadingFull || e.savingImage {
+		if e.anyEditorFocused || e.loadingFull || e.savingImage || e.openingSaveDialog {
 			return
 		}
 		e.handlePasteImage()
@@ -232,7 +232,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		if !e.touchupPending && e.isBusy() {
 			return
 		}
-		if e.touchupPending && (e.loading || e.loadingFull || e.savingImage || e.detectingCorners || e.descreenPending || e.dustRemovalPending || e.autoContrastPend || e.cornerClickPending) {
+		if e.touchupPending && (e.loading || e.loadingFull || e.savingImage || e.openingSaveDialog || e.detectingCorners || e.descreenPending || e.dustRemovalPending || e.autoContrastPend || e.cornerClickPending) {
 			return
 		}
 		if lower == "y" {

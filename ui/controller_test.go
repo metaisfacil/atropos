@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2107,7 +2108,9 @@ func (s *touchupCopyStubBackend) ResizeImage(req ResizeRequest) (*ProcessResult,
 
 func (s *touchupCopyStubBackend) TrimBorders() (*ProcessResult, error) {
 	s.current = image.NewNRGBA(image.Rect(0, 0, 90, 70))
-	return s.cleanResult("Trimmed"), nil
+	res := s.cleanResult("Trimmed")
+	res.Changed = true
+	return res, nil
 }
 
 func (s *touchupCopyStubBackend) Crop(req CropRequest) (*ProcessResult, error) {
@@ -2593,4 +2596,230 @@ func TestUILevelsSlidersSyncWithAutoContrastAndResetOnCommit(t *testing.T) {
 		t.Fatalf("non-disc Resize did not reset levels sliders: (%d,%d)", ui.blackPoint, ui.whitePoint)
 	}
 }
+
+type saveLifecycleStubBackend struct {
+	*stubBackend
+	launchArgs      LaunchArgs
+	saveDialogPath  string
+	saveDialogGate  chan struct{}
+	saveDialogCalls atomic.Int32
+	saveCalls       int
+	postSaveCalls   int
+	postSaveErr     error
+	trimResult      *ProcessResult
+	dustResult      *ProcessResult
+}
+
+func (s *saveLifecycleStubBackend) GetLaunchArgs() LaunchArgs {
+	return s.launchArgs
+}
+
+func (s *saveLifecycleStubBackend) OpenSaveDialog() (string, error) {
+	s.saveDialogCalls.Add(1)
+	if s.saveDialogGate != nil {
+		<-s.saveDialogGate
+	}
+	return s.saveDialogPath, nil
+}
+
+func (s *saveLifecycleStubBackend) SaveImage(req SaveRequest) (*ProcessResult, error) {
+	s.saveCalls++
+	return &ProcessResult{Message: "Saved to " + req.OutputPath}, nil
+}
+
+func (s *saveLifecycleStubBackend) RunPostSaveCommand(string, string) error {
+	s.postSaveCalls++
+	return s.postSaveErr
+}
+
+func (s *saveLifecycleStubBackend) TrimBorders() (*ProcessResult, error) {
+	if s.trimResult != nil {
+		return s.trimResult, nil
+	}
+	return s.stubBackend.TrimBorders()
+}
+
+func (s *saveLifecycleStubBackend) DustRemoval(req DustRemovalRequest) (*ProcessResult, error) {
+	if s.dustResult != nil {
+		return s.dustResult, nil
+	}
+	return s.stubBackend.DustRemoval(req)
+}
+
+func TestHandleCloseRequestWithoutCanSaveOffersCloseWithoutSaving(t *testing.T) {
+	sb := newStubBackend()
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "close_unsaved_prewarp.png", 240, 180)
+	ui.LoadFile(scan)
+	// Simulate pre-warp unsaved edits (e.g. Levels) where canSave() is still false.
+	ui.unsavedChanges = true
+	if ui.canSave() {
+		t.Fatal("expected pre-warp canSave() == false")
+	}
+
+	ui.handleCloseRequest()
+	if ui.confirmDialog == nil {
+		t.Fatal("expected confirm dialog when closing pre-warp unsaved image")
+	}
+	if ui.confirmDialog.YesLabel != "Close without saving" || ui.confirmDialog.NoLabel != "" {
+		t.Fatalf("expected 2-button Close without saving dialog, got Yes=%q No=%q", ui.confirmDialog.YesLabel, ui.confirmDialog.NoLabel)
+	}
+	ui.confirmDialog.OnYes()
+	if ui.confirmDialog != nil || !ui.allowClose {
+		t.Fatalf("expected OnYes to dismiss dialog and set allowClose: dialog=%v allowClose=%v", ui.confirmDialog, ui.allowClose)
+	}
+}
+
+func TestCLIPostSaveRunsOnceAndExitsWithoutPrompt(t *testing.T) {
+	sb := &saveLifecycleStubBackend{
+		stubBackend:    newStubBackend(),
+		saveDialogPath: filepath.Join(t.TempDir(), "out.png"),
+		launchArgs: LaunchArgs{
+			PostSaveEnabled: true,
+			PostSaveCommand: "viewer {path}",
+			PostSaveExit:    true,
+		},
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "post_save.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	ui.ApplyNormalCrop(10, 10, 140, 120)
+
+	ui.handleSaveImage(nil)
+	if sb.saveCalls != 1 || sb.postSaveCalls != 1 {
+		t.Fatalf("expected 1 save and 1 post-save call, got save=%d post=%d", sb.saveCalls, sb.postSaveCalls)
+	}
+	if ui.unsavedChanges || !ui.allowClose {
+		t.Fatalf("expected unsavedChanges=false and allowClose=true, got unsaved=%v allowClose=%v", ui.unsavedChanges, ui.allowClose)
+	}
+	if ui.confirmDialog != nil {
+		t.Fatal("unexpected confirm dialog after CLI post-save-exit")
+	}
+
+	// Failed post-save command must still clear unsavedChanges, show error, and stay open.
+	sb.postSaveErr = fmt.Errorf("exec failed")
+	ui.allowClose = false
+	ui.unsavedChanges = true
+	ui.handleSaveImage(nil)
+	if ui.unsavedChanges {
+		t.Fatal("expected unsavedChanges=false when SaveImage succeeded even if post-save failed")
+	}
+	if ui.allowClose {
+		t.Fatal("expected allowClose=false when post-save command errored")
+	}
+	if ui.errorMessage == "" {
+		t.Fatal("expected error dialog message when post-save command failed")
+	}
+}
+
+func TestFlushPendingSaveDoesNotOpenDuplicateSaveDialog(t *testing.T) {
+	gate := make(chan struct{})
+	sb := &saveLifecycleStubBackend{
+		stubBackend:    newStubBackend(),
+		saveDialogPath: filepath.Join(t.TempDir(), "out.png"),
+		saveDialogGate: gate,
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+	defer func() {
+		close(gate)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			ui.drainUIQueue()
+			if !ui.openingSaveDialog && !ui.savingImage {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+
+	scan := writeTestScanPNG(t, "dup_save.png", 240, 180)
+	// Load synchronously enough on normal mode state.
+	ui.imageLoaded = true
+	ui.mode = "normal"
+	ui.canRecrop = true
+	_ = scan
+
+	ui.handleSaveImage(func() {})
+	if !ui.openingSaveDialog || !ui.isBusy() {
+		t.Fatalf("expected openingSaveDialog=true and isBusy=true, got opening=%v busy=%v", ui.openingSaveDialog, ui.isBusy())
+	}
+	// flushPendingSave and a second handleSaveImage while OpenSaveDialog is open must be ignored.
+	ui.flushPendingSave()
+	ui.handleSaveImage(nil)
+
+	deadline := time.Now().Add(time.Second)
+	for sb.saveDialogCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := sb.saveDialogCalls.Load(); got != 1 {
+		t.Fatalf("expected OpenSaveDialog to be called once, got %d", got)
+	}
+}
+
+func TestNoOpTrimAndDustDoNotMarkUnsavedChanges(t *testing.T) {
+	sb := &saveLifecycleStubBackend{
+		stubBackend: newStubBackend(),
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "noop_trim_dust.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	ui.ApplyNormalCrop(20, 20, 140, 120)
+	ui.unsavedChanges = false
+
+	// Seed a selection rect to ensure no-op trim doesn't clear it or mark unsaved.
+	ui.adjustmentSelectionActive = true
+	ui.adjustmentRect = &rectI{X1: 5, Y1: 5, X2: 50, Y2: 50}
+	sb.trimResult = &ProcessResult{
+		Preview: "/preview/same.jpg",
+		Message: "No border strips detected",
+		Width:   ui.realImageDims.X,
+		Height:  ui.realImageDims.Y,
+		Changed: false,
+	}
+	ui.handleTrimBorders()
+	if ui.unsavedChanges {
+		t.Fatal("no-op TrimBorders marked unsavedChanges=true")
+	}
+	if ui.adjustmentRect == nil {
+		t.Fatal("no-op TrimBorders cleared adjustmentRect")
+	}
+
+	sb.dustResult = &ProcessResult{
+		Preview: "/preview/same.jpg",
+		Message: "No dust detected at medium strength",
+		Width:   ui.realImageDims.X,
+		Height:  ui.realImageDims.Y,
+		Changed: false,
+	}
+	ui.handleDustRemoval()
+	if ui.unsavedChanges {
+		t.Fatal("no-op DustRemoval marked unsavedChanges=true")
+	}
+
+	// Changing trim/dust marks unsavedChanges=true.
+	sb.dustResult = &ProcessResult{
+		Preview: "/preview/dusted.jpg",
+		Message: "Dust removal applied",
+		Width:   ui.realImageDims.X,
+		Height:  ui.realImageDims.Y,
+		Changed: true,
+	}
+	ui.handleDustRemoval()
+	if !ui.unsavedChanges {
+		t.Fatal("real DustRemoval did not mark unsavedChanges=true")
+	}
+}
+
 

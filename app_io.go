@@ -259,22 +259,6 @@ func (a *App) SaveImage(req SaveRequest) (*ProcessResult, error) {
 	}
 
 	a.logf("SaveImage: saved successfully to %s", req.OutputPath)
-	// If a CLI-supplied post-save command was provided, run it and exit.
-	if a.postSaveCmd != "" {
-		a.logf("SaveImage: running CLI post-save command: %q", a.postSaveCmd)
-		if err := a.RunPostSaveCommand(a.postSaveCmd, req.OutputPath); err != nil {
-			a.logf("SaveImage: RunPostSaveCommand failed: %v", err)
-			// Still return success to the frontend; do not treat post-save failure as save failure.
-			return &ProcessResult{Message: fmt.Sprintf("Saved to %s (post-save failed)", req.OutputPath)}, nil
-		}
-		// If the CLI requested exit after launching the command, quit now.
-		if a.postSaveExit {
-			a.logf("SaveImage: started CLI post-save command, quitting as requested")
-			a.quitApp()
-		}
-		a.logf("SaveImage: started CLI post-save command")
-	}
-
 	return &ProcessResult{
 		Message: fmt.Sprintf("Saved to %s", req.OutputPath),
 	}, nil
@@ -550,22 +534,15 @@ func extractBMPDPI(path string) (dpiX, dpiY float64) {
 }
 
 // RunPostSaveCommand executes a user-specified command after a successful save.
-// commandLine may contain {path} as a placeholder for the saved file path.
+// commandLine may contain {path} or %s as a placeholder for the saved file path;
+// if neither placeholder appears, savedPath is appended as a final argument.
 // The first token (respecting double-quoted strings) is the executable; the
-// remaining tokens are passed as individual arguments.  The process is started
+// remaining tokens are passed as individual arguments. The process is started
 // and detached — Atropos does not wait for it to finish.
 func (a *App) RunPostSaveCommand(commandLine, savedPath string) error {
-	if commandLine == "" {
+	exe, args, ok := buildPostSaveCommandArgs(commandLine, savedPath)
+	if !ok {
 		return nil
-	}
-	tokens := tokenizeCommandLine(commandLine)
-	if len(tokens) == 0 {
-		return nil
-	}
-	exe := strings.ReplaceAll(tokens[0], "{path}", savedPath)
-	args := make([]string, len(tokens)-1)
-	for i, t := range tokens[1:] {
-		args[i] = strings.ReplaceAll(t, "{path}", savedPath)
 	}
 	cmd := exec.Command(exe, args...)
 	hideCommandWindow(cmd)
@@ -575,6 +552,34 @@ func (a *App) RunPostSaveCommand(commandLine, savedPath string) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+func buildPostSaveCommandArgs(commandLine, savedPath string) (exe string, args []string, ok bool) {
+	if strings.TrimSpace(commandLine) == "" {
+		return "", nil, false
+	}
+	tokens := tokenizeCommandLine(commandLine)
+	if len(tokens) == 0 {
+		return "", nil, false
+	}
+	replaced := false
+	replace := func(s string) string {
+		if strings.Contains(s, "{path}") || strings.Contains(s, "%s") {
+			replaced = true
+		}
+		s = strings.ReplaceAll(s, "{path}", savedPath)
+		s = strings.ReplaceAll(s, "%s", savedPath)
+		return s
+	}
+	exe = replace(tokens[0])
+	args = make([]string, len(tokens)-1)
+	for i, t := range tokens[1:] {
+		args[i] = replace(t)
+	}
+	if !replaced && savedPath != "" {
+		args = append(args, savedPath)
+	}
+	return exe, args, true
 }
 
 // tokenizeCommandLine splits a command-line string into tokens, respecting
@@ -587,7 +592,7 @@ func tokenizeCommandLine(s string) []string {
 		switch {
 		case ch == '"':
 			inQuote = !inQuote
-		case ch == ' ' && !inQuote:
+		case (ch == ' ' || ch == '\t') && !inQuote:
 			if cur.Len() > 0 {
 				tokens = append(tokens, cur.String())
 				cur.Reset()
