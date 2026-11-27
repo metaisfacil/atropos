@@ -21,6 +21,7 @@ import (
 )
 
 type compositorModalState struct {
+	modalTags     modalLayerTags
 	owner         *EditorUI
 	orientation   string
 	paths         []string
@@ -137,10 +138,10 @@ func (c *compositorModalState) clearRotatedCache() {
 }
 
 func (c *compositorModalState) resolveCompositorImage(e *EditorUI, src string) (*image.NRGBA, bool) {
-	if c.previewURL == "" {
+	if c.previewURL == "" || e.app == nil {
 		return nil, false
 	}
-	img, ok := e.resolveMainPreview(c.previewURL)
+	img, ok := e.app.ResolveCompositorImage(c.previewURL)
 	if !ok || img == nil {
 		return nil, false
 	}
@@ -349,6 +350,7 @@ func (c *compositorModalState) addPaths(paths []string, e *EditorUI) {
 	if added == 0 {
 		return
 	}
+	c.clearResult()
 	c.errMsg = ""
 	c.statusMsg = fmt.Sprintf("%d image(s) queued", len(c.paths))
 	if e != nil {
@@ -591,7 +593,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 		maxH = unit.Dp(int(float32(gtx.Constraints.Max.Y) * 0.94 / float32(gtx.Metric.PxPerDp)))
 	}
 
-	if c.btnClose.Clicked(gtx) {
+	if c.btnClose.Clicked(gtx) && !c.busy {
 		e.compositorOpen = false
 		return
 	}
@@ -702,7 +704,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 		{Value: "overlay", Label: "Overlay repeated scans"},
 	}
 
-	layoutCenteredModal(gtx, colBackdropDark, maxW, maxH, nil, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &c.modalTags, colBackdropDark, maxW, maxH, nil, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(12)}.Layout(gtx,
 				// Header
@@ -800,6 +802,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							st := defaultButtonStyle(btnSecondary, "Close")
+							st.Enabled = !c.busy
 							return layoutButton(gtx, e.th, &c.btnClose, st)
 						}),
 					)

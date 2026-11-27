@@ -26,6 +26,8 @@ type calibQueueItem struct {
 }
 
 type calibrationModalState struct {
+	modalTags  modalLayerTags
+	loadGen    uint64
 	owner      *EditorUI
 	queue      []calibQueueItem
 	activeIdx  int
@@ -135,6 +137,8 @@ func (c *calibrationModalState) requestClose() {
 }
 
 func (c *calibrationModalState) closeNow(e *EditorUI) {
+	c.loadGen++
+	c.busy = false
 	e.calibrationOpen = false
 	c.previewURL = ""
 	c.viewport.ResetCache()
@@ -149,6 +153,8 @@ func (c *calibrationModalState) loadItem(e *EditorUI, idx int) {
 	if e.app == nil || idx < 0 || idx >= len(c.queue) {
 		return
 	}
+	c.loadGen++
+	gen := c.loadGen
 	c.activeIdx = idx
 	c.busy = true
 	c.dirty = false
@@ -157,6 +163,9 @@ func (c *calibrationModalState) loadItem(e *EditorUI, idx int) {
 	e.runBackend(func() {
 		info, err := e.app.CalibrationLoadImage(CalibrationLoadRequest{FilePath: item.path})
 		e.postUI(func() {
+			if gen != c.loadGen || !e.calibrationOpen {
+				return
+			}
 			c.busy = false
 			if err != nil {
 				e.showError(err)
@@ -374,7 +383,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 	maxW := unit.Dp(min(1480, int(float32(gtx.Constraints.Max.X)*0.96/float32(gtx.Metric.PxPerDp))))
 	maxH := unit.Dp(min(940, int(float32(gtx.Constraints.Max.Y)*0.94/float32(gtx.Metric.PxPerDp))))
 
-	layoutCenteredModal(gtx, colBackdropDark, maxW, maxH, nil, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &c.modalTags, colBackdropDark, maxW, maxH, nil, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			// Header bar
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {

@@ -17,6 +17,7 @@ import (
 )
 
 type optionsModalState struct {
+	modalTags modalLayerTags
 	activeTab string
 	contentLt widget.List
 
@@ -89,7 +90,7 @@ func (o *optionsModalState) layout(gtx layout.Context, e *EditorUI) {
 		}
 	}
 
-	layoutCenteredModal(gtx, colBackdrop, unit.Dp(540), unit.Dp(480), func() { e.optionsOpen = false }, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &o.modalTags, colBackdrop, unit.Dp(540), unit.Dp(480), func() { e.optionsOpen = false }, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(12), Left: unit.Dp(20), Right: unit.Dp(20)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {

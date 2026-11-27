@@ -99,22 +99,26 @@ func (r *resizeModalState) tryApply(e *EditorUI) {
 	e.handleResizeApply(r.width, r.height)
 }
 
-var (
-	modalScrimTag    uint8
-	modalCardStopTag uint8
-)
+type modalLayerTags struct {
+	scrim uint8
+	card  uint8
+}
 
 func layoutCenteredModal(
 	gtx layout.Context,
+	tags *modalLayerTags,
 	scrimCol color.NRGBA,
 	maxW, maxH unit.Dp,
 	onBackdropClick func(),
 	body layout.Widget,
 ) {
+	if tags == nil {
+		tags = &modalLayerTags{}
+	}
 	dismissed := false
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
-			Target: &modalScrimTag,
+			Target: &tags.scrim,
 			Kinds:  pointer.Press | pointer.Release | pointer.Move | pointer.Drag | pointer.Scroll,
 		})
 		if !ok {
@@ -138,7 +142,7 @@ func layoutCenteredModal(
 
 	// Absorb all pointer events over the full backdrop so underlying widgets never see them.
 	st := clip.Rect(fullRect).Push(gtx.Ops)
-	event.Op(gtx.Ops, &modalScrimTag)
+	event.Op(gtx.Ops, &tags.scrim)
 	st.Pop()
 
 	wPx := min(gtx.Dp(maxW), max(120, full.X-gtx.Dp(32)))
@@ -158,12 +162,12 @@ func layoutCenteredModal(
 		}
 		cardRect := image.Rectangle{Max: dims.Size}
 		cardSt := clip.Rect(cardRect).Push(gtx.Ops)
-		event.Op(gtx.Ops, &modalCardStopTag)
+		event.Op(gtx.Ops, &tags.card)
 		cardSt.Pop()
 		// Drain card stop tag events so clicks on card never bubble to backdrop.
 		for {
 			if _, ok := gtx.Event(pointer.Filter{
-				Target: &modalCardStopTag,
+				Target: &tags.card,
 				Kinds:  pointer.Press | pointer.Release | pointer.Move | pointer.Drag | pointer.Scroll,
 			}); !ok {
 				break
@@ -212,7 +216,7 @@ func (e *EditorUI) layoutErrorModal(gtx layout.Context) {
 		e.errorMessage = ""
 		return
 	}
-	layoutCenteredModal(gtx, colBackdrop, unit.Dp(420), unit.Dp(360), nil, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &e.errorModalTags, colBackdrop, unit.Dp(420), unit.Dp(360), nil, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(20)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(14)}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -262,7 +266,7 @@ func (e *EditorUI) layoutConfirmModal(gtx layout.Context) {
 		return
 	}
 
-	layoutCenteredModal(gtx, colBackdropDark, unit.Dp(430), unit.Dp(320), nil, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &e.confirmModalTags, colBackdropDark, unit.Dp(430), unit.Dp(320), nil, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(20)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(14)}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -319,7 +323,7 @@ func (e *EditorUI) layoutAboutModal(gtx layout.Context) {
 		e.runBackend(func() { _ = e.app.OpenURL(url) })
 	}
 
-	layoutCenteredModal(gtx, colBackdrop, unit.Dp(320), unit.Dp(420), func() { e.aboutOpen = false }, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &e.aboutModalTags, colBackdrop, unit.Dp(320), unit.Dp(420), func() { e.aboutOpen = false }, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			centerLbl := func(sz unit.Sp, txt string, c color.NRGBA, weight font.Weight) layout.FlexChild {
 				return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -391,7 +395,7 @@ func (e *EditorUI) layoutResizeModal(gtx layout.Context) {
 		r.aspectLock = !r.aspectLock
 	}
 
-	layoutCenteredModal(gtx, colBackdrop, unit.Dp(280), unit.Dp(380), func() { e.resizeOpen = false }, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &e.resizeModalTags, colBackdrop, unit.Dp(280), unit.Dp(380), func() { e.resizeOpen = false }, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(20)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(12)}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {

@@ -25,6 +25,7 @@ type App struct {
 	// Loading ground-truth scans must not evict or replace the active document's
 	// preview revisions.
 	calibrationPreviewAssets *preview.Store
+	compositorPreviewAssets  *preview.Store
 	calibrationMu            sync.Mutex
 
 	// Image state
@@ -216,6 +217,7 @@ func NewApp() *App {
 	}
 	app.previewAssets = preview.NewStore(preview.DefaultCacheSize, app.logf)
 	app.calibrationPreviewAssets = preview.NewStore(1, app.logf)
+	app.compositorPreviewAssets = preview.NewStore(preview.DefaultCacheSize, app.logf)
 	return app
 }
 

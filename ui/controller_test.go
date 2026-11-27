@@ -26,20 +26,22 @@ import (
 )
 
 type stubBackend struct {
-	nextID         int
-	previews       map[string]*image.NRGBA
-	calibPreviews  map[string]*image.NRGBA
-	current        *image.NRGBA
-	corners        []image.Point
-	settings       AllSettings
-	lastStitchReq  CompositorStitchRequest
-	lastOverlayReq CompositorStitchRequest
+	nextID             int
+	previews           map[string]*image.NRGBA
+	calibPreviews      map[string]*image.NRGBA
+	compositorPreviews map[string]*image.NRGBA
+	current            *image.NRGBA
+	corners            []image.Point
+	settings           AllSettings
+	lastStitchReq      CompositorStitchRequest
+	lastOverlayReq     CompositorStitchRequest
 }
 
 func newStubBackend() *stubBackend {
 	return &stubBackend{
-		previews:      make(map[string]*image.NRGBA),
-		calibPreviews: make(map[string]*image.NRGBA),
+		previews:           make(map[string]*image.NRGBA),
+		calibPreviews:      make(map[string]*image.NRGBA),
+		compositorPreviews: make(map[string]*image.NRGBA),
 		settings: AllSettings{
 			TouchupBackend:            "patchmatch",
 			IOPaintURL:                "http://127.0.0.1:8086/",
@@ -194,6 +196,16 @@ func (s *stubBackend) ResolveCalibrationImage(url string) (*image.NRGBA, bool) {
 	img, ok := s.calibPreviews[url]
 	return img, ok
 }
+func (s *stubBackend) ResolveCompositorImage(url string) (*image.NRGBA, bool) {
+	img, ok := s.compositorPreviews[url]
+	return img, ok
+}
+func (s *stubBackend) registerCompositorPreview(img *image.NRGBA) string {
+	s.nextID++
+	url := fmt.Sprintf("/compositor/stub-%d.jpg", s.nextID)
+	s.compositorPreviews[url] = img
+	return url
+}
 func (s *stubBackend) CalibrationOpenFilesDialog() ([]string, error) { return nil, nil }
 func (s *stubBackend) CalibrationLoadImage(req CalibrationLoadRequest) (*CalibrationImageInfo, error) {
 	img, err := decodeTestPNG(req.FilePath)
@@ -218,7 +230,7 @@ func (s *stubBackend) CompositorOpenFilesDialog() ([]string, error)             
 func (s *stubBackend) CompositorStitch(req CompositorStitchRequest) (*CompositorResult, error) {
 	s.lastStitchReq = req
 	return &CompositorResult{
-		Preview: s.registerPreview(image.NewNRGBA(image.Rect(0, 0, 120, 80))),
+		Preview: s.registerCompositorPreview(image.NewNRGBA(image.Rect(0, 0, 120, 80))),
 		Width:   120,
 		Height:  80,
 		Message: "Stitched",
@@ -227,7 +239,7 @@ func (s *stubBackend) CompositorStitch(req CompositorStitchRequest) (*Compositor
 func (s *stubBackend) CompositorAlignOverlay(req CompositorStitchRequest) (*CompositorResult, error) {
 	s.lastOverlayReq = req
 	return &CompositorResult{
-		Preview: s.registerPreview(image.NewNRGBA(image.Rect(0, 0, 120, 80))),
+		Preview: s.registerCompositorPreview(image.NewNRGBA(image.Rect(0, 0, 120, 80))),
 		Width:   120,
 		Height:  80,
 		Message: "Aligned",
@@ -399,8 +411,8 @@ func TestHeadlessLayoutAllModesAccordionsAndModals(t *testing.T) {
 func TestModalCardClickDoesNotCloseOptions(t *testing.T) {
 	ui := newTestEditorUI(t)
 
-	if &modalScrimTag == &modalCardStopTag {
-		t.Fatal("modalScrimTag and modalCardStopTag alias to the same address")
+	if &ui.optionsState.modalTags.scrim == &ui.optionsState.modalTags.card {
+		t.Fatal("modalTags.scrim and modalTags.card alias to the same address")
 	}
 	vp := ui.mainViewport
 	if &vp.canvasTag == &vp.hScrollTag || &vp.canvasTag == &vp.vScrollTag || &vp.hScrollTag == &vp.vScrollTag {
@@ -1604,7 +1616,7 @@ func TestCompositorRotatedPreviewResolvesFromCache(t *testing.T) {
 	sb := ui.app.(*stubBackend)
 	orig := image.NewNRGBA(image.Rect(0, 0, 200, 120))
 	orig.SetNRGBA(10, 5, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
-	url := sb.registerPreview(orig)
+	url := sb.registerCompositorPreview(orig)
 
 	c := &ui.compositorState
 	c.ensureInit()
@@ -2821,5 +2833,177 @@ func TestNoOpTrimAndDustDoNotMarkUnsavedChanges(t *testing.T) {
 		t.Fatal("real DustRemoval did not mark unsavedChanges=true")
 	}
 }
+
+type calibGateStubBackend struct {
+	*stubBackend
+	loadStarted chan struct{}
+	loadGate    chan struct{}
+	loadErr     error
+	loadInfo    *CalibrationImageInfo
+}
+
+func (s *calibGateStubBackend) CalibrationLoadImage(req CalibrationLoadRequest) (*CalibrationImageInfo, error) {
+	close(s.loadStarted)
+	<-s.loadGate
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	return s.loadInfo, nil
+}
+
+func TestCompositorAddPathsClearsStaleResult(t *testing.T) {
+	sb := newStubBackend()
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	ui.compositorState.open(ui)
+	ui.compositorState.addPaths([]string{"a.png", "b.png"}, ui)
+	ui.compositorState.handleRun(ui)
+	if ui.compositorState.previewURL == "" || ui.compositorState.previewDims == (image.Point{}) {
+		t.Fatalf("expected stitched preview before adding more paths, got url=%q dims=%v",
+			ui.compositorState.previewURL, ui.compositorState.previewDims)
+	}
+
+	// Adding another path must invalidate the previous stitch/overlay output.
+	ui.compositorState.addPaths([]string{"c.png"}, ui)
+	if ui.compositorState.previewURL != "" || ui.compositorState.previewDims != (image.Point{}) {
+		t.Fatalf("addPaths left stale compositor result: url=%q dims=%v",
+			ui.compositorState.previewURL, ui.compositorState.previewDims)
+	}
+
+	// While busy, Escape and Close click must not close the Compositor modal.
+	ui.compositorState.busy = true
+	ui.handleModalShortcut(key.Event{Name: key.NameEscape, State: key.Press})
+	if !ui.compositorOpen {
+		t.Fatal("Escape closed busy Compositor modal")
+	}
+	ui.compositorState.btnClose.Click()
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(900, 760)),
+		Now:         time.Now(),
+	}
+	ui.compositorState.layout(gtx, ui)
+	if !ui.compositorOpen {
+		t.Fatal("Close button closed busy Compositor modal")
+	}
+}
+
+func TestCalibrationCloseDuringLoadIgnoresLateCallback(t *testing.T) {
+	sb := &calibGateStubBackend{
+		stubBackend: newStubBackend(),
+		loadStarted: make(chan struct{}),
+		loadGate:    make(chan struct{}),
+		loadInfo: &CalibrationImageInfo{
+			ImagePath: "late.png",
+			Preview:   "/calib/late.jpg",
+			Width:     100,
+			Height:    80,
+		},
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	ui.calibState.open(ui)
+	ui.calibState.addPaths([]string{"scan1.png"}, ui)
+	<-sb.loadStarted
+	if !ui.calibState.busy {
+		t.Fatal("expected calibration modal to be busy during load")
+	}
+
+	// User closes calibration modal while image decode is in flight.
+	ui.calibState.closeNow(ui)
+	if ui.calibrationOpen || ui.calibState.busy {
+		t.Fatalf("closeNow did not reset modal open/busy state: open=%v busy=%v", ui.calibrationOpen, ui.calibState.busy)
+	}
+
+	// Release late backend response and drain UI queue.
+	close(sb.loadGate)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		ui.drainUIQueue()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ui.calibState.previewURL != "" || ui.calibState.dims != (image.Point{}) || ui.errorMessage != "" {
+		t.Fatalf("late calibration callback mutated closed modal: url=%q dims=%v err=%q",
+			ui.calibState.previewURL, ui.calibState.dims, ui.errorMessage)
+	}
+}
+
+func TestStackedModalBackdropClickDoesNotDismissUnderlyingModal(t *testing.T) {
+	sb := newStubBackend()
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	ui.optionsState.open(ui)
+	ui.aboutOpen = true
+
+	var router input.Router
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Source:      router.Source(),
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(1000, 800)),
+		Now:         time.Now(),
+	}
+
+	// Frame 1: register hit areas for both stacked modals (options under about).
+	ui.layoutModals(gtx)
+	router.Frame(gtx.Ops)
+
+	// Backdrop click at corner (5,5) must dismiss only top modal (About), leaving Options open.
+	router.Queue(
+		pointer.Event{
+			Kind:     pointer.Press,
+			Buttons:  pointer.ButtonPrimary,
+			Source:   pointer.Mouse,
+			Position: f32.Pt(5, 5),
+		},
+		pointer.Event{
+			Kind:     pointer.Release,
+			Source:   pointer.Mouse,
+			Position: f32.Pt(5, 5),
+		},
+	)
+	ops.Reset()
+	gtx.Ops = &ops
+	ui.layoutModals(gtx)
+	router.Frame(gtx.Ops)
+
+	if ui.aboutOpen {
+		t.Fatal("top modal (About) was not dismissed by backdrop click")
+	}
+	if !ui.optionsOpen {
+		t.Fatal("underlying modal (Options) was also dismissed by top modal's backdrop click")
+	}
+
+	// Second backdrop click dismisses the now-top Options modal.
+	router.Queue(
+		pointer.Event{
+			Kind:     pointer.Press,
+			Buttons:  pointer.ButtonPrimary,
+			Source:   pointer.Mouse,
+			Position: f32.Pt(5, 5),
+		},
+		pointer.Event{
+			Kind:     pointer.Release,
+			Source:   pointer.Mouse,
+			Position: f32.Pt(5, 5),
+		},
+	)
+	ops.Reset()
+	gtx.Ops = &ops
+	ui.layoutModals(gtx)
+	router.Frame(gtx.Ops)
+	if ui.optionsOpen {
+		t.Fatal("Options modal was not dismissed on subsequent backdrop click")
+	}
+}
+
 
 

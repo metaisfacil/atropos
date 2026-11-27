@@ -113,7 +113,7 @@ func (a *App) CompositorStitch(req CompositorStitchRequest) (*CompositorResult, 
 	a.compositorOverlay = nil
 	a.compositorMu.Unlock()
 
-	preview, err := a.imagePreviewURL(result)
+	preview, err := a.compositorPreviewURL(result)
 	if err != nil {
 		return nil, fmt.Errorf("preview registration failed: %w", err)
 	}
@@ -219,7 +219,7 @@ func (a *App) CompositorClearMasks() (*CompositorResult, error) {
 // Caller holds compositorMu so mask changes and their preview stay in order.
 func (a *App) compositorOverlayPreviewLocked() (*CompositorResult, error) {
 	previewImage := a.compositorOverlay.Render(1400)
-	preview, err := a.imagePreviewURL(previewImage)
+	preview, err := a.compositorPreviewURL(previewImage)
 	if err != nil {
 		return nil, fmt.Errorf("preview registration failed: %w", err)
 	}
@@ -238,7 +238,7 @@ func (a *App) CompositorRefreshPreview() (*CompositorResult, error) {
 	if a.compositorResult == nil {
 		return nil, fmt.Errorf("no compositor result available")
 	}
-	preview, err := a.imagePreviewURL(a.compositorResult)
+	preview, err := a.compositorPreviewURL(a.compositorResult)
 	if err != nil {
 		return nil, fmt.Errorf("preview registration failed: %w", err)
 	}

@@ -13,6 +13,10 @@ func (a *App) imagePreviewURL(img *image.NRGBA) (string, error) {
 	return a.previewAssets.Register(img)
 }
 
+func (a *App) compositorPreviewURL(img *image.NRGBA) (string, error) {
+	return a.compositorPreviewAssets.Register(img)
+}
+
 // ResolvePreviewImage returns the immutable source image registered under previewURL.
 func (a *App) ResolvePreviewImage(previewURL string) (*image.NRGBA, bool) {
 	if a.previewAssets == nil {
@@ -27,6 +31,14 @@ func (a *App) ResolveCalibrationImage(previewURL string) (*image.NRGBA, bool) {
 		return nil, false
 	}
 	return a.calibrationPreviewAssets.Resolve(previewURL)
+}
+
+// ResolveCompositorImage returns the immutable compositor preview registered under previewURL.
+func (a *App) ResolveCompositorImage(previewURL string) (*image.NRGBA, bool) {
+	if a.compositorPreviewAssets == nil {
+		return nil, false
+	}
+	return a.compositorPreviewAssets.Resolve(previewURL)
 }
 
 // RenderPreviewViewport is the Wails adapter for the internal preview store.

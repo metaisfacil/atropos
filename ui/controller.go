@@ -237,6 +237,11 @@ type EditorUI struct {
 	compositorState compositorModalState
 	calibState      calibrationModalState
 
+	errorModalTags   modalLayerTags
+	confirmModalTags modalLayerTags
+	aboutModalTags   modalLayerTags
+	resizeModalTags  modalLayerTags
+
 	// UI widgets & sidebar layout
 	anyEditorFocused bool
 	sidebarWidthDp   float32

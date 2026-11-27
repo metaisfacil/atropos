@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"atropos/internal/preview"
 )
 
 func TestCornerDetectionOwnership(t *testing.T) {
@@ -69,12 +71,37 @@ func TestCompositorLoadUsesCompleteReset(t *testing.T) {
 	if before == res.Preview || a.originalImage == a.currentImage {
 		t.Fatal("load reused preview or mutable original")
 	}
+	if compositorBefore.Preview == "" {
+		t.Fatal("expected initial compositor preview")
+	}
+	if _, ok := a.ResolveCompositorImage(compositorBefore.Preview); !ok {
+		t.Fatal("initial compositor preview was not registered in compositorPreviewAssets")
+	}
+	if _, ok := a.ResolvePreviewImage(compositorBefore.Preview); ok {
+		t.Fatal("compositor preview should be isolated from main previewAssets")
+	}
 	compositorAfter, err := a.CompositorRefreshPreview()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if compositorBefore.Preview == compositorAfter.Preview {
-		t.Fatal("compositor preview was not republished after image load reset")
+	if _, ok := a.ResolveCompositorImage(compositorAfter.Preview); !ok {
+		t.Fatal("refreshed compositor preview did not resolve via ResolveCompositorImage")
+	}
+}
+
+func TestCompositorOverlayStrokesDoNotEvictMainPreview(t *testing.T) {
+	a := newLoadedTestApp(80, 60)
+	mainPreview, err := a.imagePreviewURL(a.currentImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < preview.DefaultCacheSize+4; i++ {
+		if _, err := a.compositorPreviewURL(solidTouchupTestImage(uint8(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := a.ResolvePreviewImage(mainPreview); !ok {
+		t.Fatal("main document preview was evicted by compositor preview registrations")
 	}
 }
 

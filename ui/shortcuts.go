@@ -115,7 +115,7 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 		return
 	}
 	if e.compositorOpen {
-		if ke.Name == key.NameEscape {
+		if ke.Name == key.NameEscape && !e.compositorState.busy {
 			e.compositorOpen = false
 		}
 		return

@@ -175,6 +175,7 @@ type Backend interface {
 
 	ResolvePreviewImage(previewURL string) (*image.NRGBA, bool)
 	ResolveCalibrationImage(previewURL string) (*image.NRGBA, bool)
+	ResolveCompositorImage(previewURL string) (*image.NRGBA, bool)
 
 	CalibrationOpenFilesDialog() ([]string, error)
 	CalibrationLoadImage(req CalibrationLoadRequest) (*CalibrationImageInfo, error)
