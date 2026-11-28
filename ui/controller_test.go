@@ -1141,7 +1141,7 @@ func TestCompositorOverlayReducedPreviewFillsStage(t *testing.T) {
 	sb := ui.app.(*stubBackend)
 	reducedDims := image.Pt(102, 140)
 	reducedImg := image.NewNRGBA(image.Rectangle{Max: reducedDims})
-	url := sb.registerPreview(reducedImg)
+	url := sb.registerCompositorPreview(reducedImg)
 
 	c := &ui.compositorState
 	c.ensureInit()
@@ -1178,7 +1178,7 @@ func TestCompositorReorderAndRemovePointerClicks(t *testing.T) {
 	runMode := func(orientation string) {
 		ui := newTestEditorUI(t)
 		sb := ui.app.(*stubBackend)
-		previewURL := sb.registerPreview(image.NewNRGBA(image.Rect(0, 0, 120, 90)))
+		previewURL := sb.registerCompositorPreview(image.NewNRGBA(image.Rect(0, 0, 120, 90)))
 		scanA := filepath.Join("scans", "aeternam moongod 2026-11-19-0001.tif")
 		scanB := filepath.Join("scans", "aeternam moongod 2026-11-19-0002.tif")
 		scanC := filepath.Join("scans", "aeternam moongod 2026-11-19-0003.tif")
@@ -3221,6 +3221,203 @@ func TestCtrlZAfterTouchupCommittedBeforeQueueDrainUndoesStroke(t *testing.T) {
 	if tb.undoCalls != undoBefore+1 || ui.touchupPending {
 		t.Fatalf("Ctrl+Z after already-committed touch-up did not undo cleanly: undoDelta=%d pending=%v",
 			tb.undoCalls-undoBefore, ui.touchupPending)
+	}
+}
+
+type modalAsyncStubBackend struct {
+	*stubBackend
+	calibDialogStarted  chan struct{}
+	calibDialogGate     chan struct{}
+	calibDialogPaths    []string
+	calibSaveStarted    chan struct{}
+	calibSaveGate       chan struct{}
+	compRefreshStarted  chan struct{}
+	compRefreshGate     chan struct{}
+	compRefreshRes      *CompositorResult
+	compLoadStarted     chan struct{}
+	compLoadGate        chan struct{}
+	compLoadInfo        *ImageInfo
+}
+
+func (s *modalAsyncStubBackend) CalibrationOpenFilesDialog() ([]string, error) {
+	if s.calibDialogStarted != nil {
+		close(s.calibDialogStarted)
+	}
+	if s.calibDialogGate != nil {
+		<-s.calibDialogGate
+	}
+	return s.calibDialogPaths, nil
+}
+
+func (s *modalAsyncStubBackend) CalibrationSaveDataset(CalibrationSaveRequest) (*CalibrationSaveResult, error) {
+	if s.calibSaveStarted != nil {
+		close(s.calibSaveStarted)
+	}
+	if s.calibSaveGate != nil {
+		<-s.calibSaveGate
+	}
+	return &CalibrationSaveResult{Count: 1, OutputPath: "out.json"}, nil
+}
+
+func (s *modalAsyncStubBackend) CompositorRefreshPreview() (*CompositorResult, error) {
+	if s.compRefreshStarted != nil {
+		close(s.compRefreshStarted)
+	}
+	if s.compRefreshGate != nil {
+		<-s.compRefreshGate
+	}
+	return s.compRefreshRes, nil
+}
+
+func (s *modalAsyncStubBackend) CompositorLoadResult(CompositorLoadResultRequest) (*ImageInfo, error) {
+	if s.compLoadStarted != nil {
+		close(s.compLoadStarted)
+	}
+	if s.compLoadGate != nil {
+		<-s.compLoadGate
+	}
+	return s.compLoadInfo, nil
+}
+
+func TestCalibrationAddScansAndExportClosedMidFlightDoNotWedgeBusy(t *testing.T) {
+	sb := &modalAsyncStubBackend{
+		stubBackend:        newStubBackend(),
+		calibDialogStarted: make(chan struct{}),
+		calibDialogGate:    make(chan struct{}),
+		calibDialogPaths:   []string{"late1.png"},
+		calibSaveStarted:   make(chan struct{}),
+		calibSaveGate:      make(chan struct{}),
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	// 1. CalibrationOpenFilesDialog closes before user picks files -> no load starts, not wedged.
+	ui.calibState.open(ui)
+	ui.calibState.handleAddScans(ui)
+	<-sb.calibDialogStarted
+	if !ui.calibState.openingDialog || !ui.calibState.isBusy() {
+		t.Fatal("expected openingDialog=true during CalibrationOpenFilesDialog")
+	}
+	ui.calibState.closeNow(ui)
+	close(sb.calibDialogGate)
+	deadline := time.Now().Add(time.Second)
+	for ui.calibState.openingDialog && time.Now().Before(deadline) {
+		ui.drainUIQueue()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ui.calibState.isBusy() || len(ui.calibState.queue) != 0 {
+		t.Fatalf("late CalibrationOpenFilesDialog mutated closed modal: busy=%v queue=%d",
+			ui.calibState.isBusy(), len(ui.calibState.queue))
+	}
+
+	// 2. CalibrationSaveDataset closed mid-flight + reopened -> open() resets busy cleanly.
+	ui.calibState.open(ui)
+	ui.calibState.queue = []calibQueueItem{{
+		path:    "done.png",
+		status:  "done",
+		width:   100,
+		height:  80,
+		corners: []CalibrationPoint{{X: 0, Y: 0}, {X: 10, Y: 0}, {X: 10, Y: 10}, {X: 0, Y: 10}},
+	}}
+	ui.calibState.handleExportJSON(ui)
+	<-sb.calibSaveStarted
+	ui.calibState.closeNow(ui)
+	ui.calibState.open(ui)
+	close(sb.calibSaveGate)
+	deadline = time.Now().Add(time.Second)
+	for ui.calibState.busy && time.Now().Before(deadline) {
+		ui.drainUIQueue()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ui.calibState.isBusy() {
+		t.Fatalf("calibration remained wedged busy after reopen")
+	}
+}
+
+func TestCompositorLoadOutputSetsBusyAndRefreshPreviewRespectsGeneration(t *testing.T) {
+	sb := &modalAsyncStubBackend{
+		stubBackend:        newStubBackend(),
+		compRefreshStarted: make(chan struct{}),
+		compRefreshGate:    make(chan struct{}),
+		compRefreshRes: &CompositorResult{
+			Preview: "/compositor/stale.jpg",
+			Width:   99,
+			Height:  77,
+			Message: "stale preview",
+		},
+		compLoadStarted: make(chan struct{}),
+		compLoadGate:    make(chan struct{}),
+		compLoadInfo: &ImageInfo{
+			Width:   120,
+			Height:  80,
+			Preview: "/preview/loaded.jpg",
+		},
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	// Part 1: open() starts CompositorRefreshPreview, then user adds a path before it finishes.
+	ui.compositorState.paths = []string{"a.png"}
+	ui.compositorState.previewURL = "/compositor/prev.jpg"
+	ui.compositorState.open(ui)
+	<-sb.compRefreshStarted
+	ui.compositorState.addPaths([]string{"b.png"}, ui)
+	if ui.compositorState.previewURL != "" {
+		t.Fatal("addPaths did not clear previous previewURL")
+	}
+	close(sb.compRefreshGate)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		ui.drainUIQueue()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ui.compositorState.previewURL != "" {
+		t.Fatalf("stale CompositorRefreshPreview overwrote cleared previewURL: %q", ui.compositorState.previewURL)
+	}
+
+	// Part 2: handleLoadOutput sets compositor c.busy=true while in flight and blocks Esc.
+	ui.compositorState.previewURL = "/compositor/ready.jpg"
+	ui.compositorState.handleLoadOutput(ui)
+	<-sb.compLoadStarted
+	if !ui.compositorState.isBusy() {
+		t.Fatal("expected compositor isBusy() == true during handleLoadOutput")
+	}
+	ui.handleModalShortcut(key.Event{Name: key.NameEscape, State: key.Press})
+	if !ui.compositorOpen {
+		t.Fatal("Escape closed compositor while handleLoadOutput was in flight")
+	}
+	close(sb.compLoadGate)
+	deadline = time.Now().Add(time.Second)
+	for (ui.compositorState.isBusy() || ui.compositorOpen) && time.Now().Before(deadline) {
+		ui.drainUIQueue()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ui.compositorState.isBusy() || ui.compositorOpen {
+		t.Fatalf("handleLoadOutput did not complete cleanly: busy=%v open=%v",
+			ui.compositorState.isBusy(), ui.compositorOpen)
+	}
+}
+
+func TestStackedModalEscapeMatchesVisualTopmostOrder(t *testing.T) {
+	sb := newStubBackend()
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	ui.optionsState.open(ui)
+	ui.aboutOpen = true
+
+	ui.handleModalShortcut(key.Event{Name: key.NameEscape, State: key.Press})
+	if ui.aboutOpen {
+		t.Fatal("Escape did not close visual topmost modal (About)")
+	}
+	if !ui.optionsOpen {
+		t.Fatal("Escape closed underlying Options modal before About")
+	}
+
+	ui.handleModalShortcut(key.Event{Name: key.NameEscape, State: key.Press})
+	if ui.optionsOpen {
+		t.Fatal("second Escape did not close Options modal")
 	}
 }
 

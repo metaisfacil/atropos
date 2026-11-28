@@ -26,17 +26,18 @@ type calibQueueItem struct {
 }
 
 type calibrationModalState struct {
-	modalTags  modalLayerTags
-	loadGen    uint64
-	owner      *EditorUI
-	queue      []calibQueueItem
-	activeIdx  int
-	previewURL string
-	dims       image.Point
-	corners    []CalibrationPoint
-	dirty      bool
-	busy       bool
-	statusMsg  string
+	modalTags     modalLayerTags
+	loadGen       uint64
+	owner         *EditorUI
+	queue         []calibQueueItem
+	activeIdx     int
+	previewURL    string
+	dims          image.Point
+	corners       []CalibrationPoint
+	dirty         bool
+	busy          bool
+	openingDialog bool
+	statusMsg     string
 
 	panDrag *panDragState
 
@@ -68,9 +69,15 @@ func (c *calibrationModalState) ensureInit() {
 	c.queueList.Axis = layout.Vertical
 }
 
+func (c *calibrationModalState) isBusy() bool {
+	return c.busy || c.openingDialog
+}
+
 func (c *calibrationModalState) open(e *EditorUI) {
 	c.ensureInit()
 	c.owner = e
+	c.busy = false
+	c.openingDialog = false
 	e.calibrationOpen = true
 	if len(c.queue) > 0 && c.previewURL == "" && c.activeIdx >= 0 && c.activeIdx < len(c.queue) {
 		c.loadItem(e, c.activeIdx)
@@ -139,6 +146,7 @@ func (c *calibrationModalState) requestClose() {
 func (c *calibrationModalState) closeNow(e *EditorUI) {
 	c.loadGen++
 	c.busy = false
+	c.openingDialog = false
 	e.calibrationOpen = false
 	c.previewURL = ""
 	c.viewport.ResetCache()
@@ -190,7 +198,7 @@ func (c *calibrationModalState) loadItem(e *EditorUI, idx int) {
 }
 
 func (c *calibrationModalState) addPaths(paths []string, e *EditorUI) {
-	if len(paths) == 0 || c.busy {
+	if len(paths) == 0 || c.isBusy() {
 		return
 	}
 	hadEmpty := len(c.queue) == 0
@@ -208,12 +216,18 @@ func (c *calibrationModalState) addPaths(paths []string, e *EditorUI) {
 }
 
 func (c *calibrationModalState) handleAddScans(e *EditorUI) {
-	if e.app == nil || c.busy {
+	if e.app == nil || c.isBusy() {
 		return
 	}
+	gen := c.loadGen
+	c.openingDialog = true
 	e.runBackend(func() {
 		paths, err := e.app.CalibrationOpenFilesDialog()
 		e.postUI(func() {
+			c.openingDialog = false
+			if gen != c.loadGen || !e.calibrationOpen {
+				return
+			}
 			if err != nil {
 				e.showError(err)
 				return
@@ -224,7 +238,7 @@ func (c *calibrationModalState) handleAddScans(e *EditorUI) {
 }
 
 func (c *calibrationModalState) handleExportJSON(e *EditorUI) {
-	if e.app == nil || c.busy {
+	if e.app == nil || c.isBusy() {
 		return
 	}
 	var entries []CalibrationEntryRequest
@@ -241,10 +255,14 @@ func (c *calibrationModalState) handleExportJSON(e *EditorUI) {
 	if len(entries) == 0 {
 		return
 	}
+	gen := c.loadGen
 	c.busy = true
 	e.runBackend(func() {
 		res, err := e.app.CalibrationSaveDataset(CalibrationSaveRequest{Entries: entries})
 		e.postUI(func() {
+			if gen != c.loadGen || !e.calibrationOpen {
+				return
+			}
 			c.busy = false
 			if err != nil {
 				e.showError(err)
@@ -313,11 +331,12 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 	c.ensureInit()
 	c.owner = e
 
+	modalBusy := c.isBusy()
 	if c.btnClose.Clicked(gtx) {
 		c.requestClose()
 		return
 	}
-	if c.btnAddScans.Clicked(gtx) {
+	if c.btnAddScans.Clicked(gtx) && !modalBusy {
 		c.handleAddScans(e)
 	}
 	if c.btnZoomFit.Clicked(gtx) {
@@ -335,20 +354,20 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 	if c.btnZoom200.Clicked(gtx) {
 		c.setImagePixelZoom(2.0)
 	}
-	if c.btnUndoPoint.Clicked(gtx) {
+	if c.btnUndoPoint.Clicked(gtx) && !modalBusy {
 		c.undoCorner()
 	}
-	if c.btnClearPts.Clicked(gtx) {
+	if c.btnClearPts.Clicked(gtx) && !modalBusy {
 		c.corners = nil
 		c.dirty = len(c.queue) > 0 && c.activeIdx >= 0 && c.activeIdx < len(c.queue) && c.queue[c.activeIdx].status == "done"
 	}
-	if c.btnSkip.Clicked(gtx) && c.activeIdx >= 0 && c.activeIdx < len(c.queue) {
+	if c.btnSkip.Clicked(gtx) && !modalBusy && c.activeIdx >= 0 && c.activeIdx < len(c.queue) {
 		c.queue[c.activeIdx].status = "skipped"
 		c.corners = nil
 		c.dirty = false
 		c.advanceNextUnannotated(e)
 	}
-	if c.btnSaveNext.Clicked(gtx) && len(c.corners) == 4 {
+	if c.btnSaveNext.Clicked(gtx) && !modalBusy && len(c.corners) == 4 {
 		c.saveAndNext()
 	}
 
@@ -358,12 +377,12 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 			doneCount++
 		}
 	}
-	if c.btnExportJSON.Clicked(gtx) && doneCount > 0 {
+	if c.btnExportJSON.Clicked(gtx) && !modalBusy && doneCount > 0 {
 		c.handleExportJSON(e)
 	}
 
 	for i := range c.corners {
-		if i < 4 && c.chipBtns[i].Clicked(gtx) {
+		if i < 4 && !modalBusy && c.chipBtns[i].Clicked(gtx) {
 			c.corners = c.corners[:i]
 			c.dirty = true
 			break
@@ -374,7 +393,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 		c.itemBtns = make([]widget.Clickable, len(c.queue))
 	}
 	for i := range c.queue {
-		if c.itemBtns[i].Clicked(gtx) && i != c.activeIdx && !c.busy {
+		if c.itemBtns[i].Clicked(gtx) && i != c.activeIdx && !modalBusy {
 			c.loadItem(e, i)
 			break
 		}
@@ -428,7 +447,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 							return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(8)}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									st := defaultButtonStyle(btnPrimary, "Add scans…")
-									st.Enabled = !c.busy
+									st.Enabled = !c.isBusy()
 									return layoutButton(gtx, e.th, &c.btnAddScans, st)
 								}),
 								layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -561,27 +580,27 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 									chips = append(chips,
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnSecondary, "Undo point")
-											st.Enabled = len(c.corners) > 0 && !c.busy
+											st.Enabled = len(c.corners) > 0 && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnUndoPoint, st)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnSecondary, "Clear points")
-											st.Enabled = len(c.corners) > 0 && !c.busy
+											st.Enabled = len(c.corners) > 0 && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnClearPts, st)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnSecondary, "Skip")
-											st.Enabled = len(c.queue) > 0 && !c.busy
+											st.Enabled = len(c.queue) > 0 && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnSkip, st)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnPrimary, "Save & next")
-											st.Enabled = len(c.corners) == 4 && !c.busy
+											st.Enabled = len(c.corners) == 4 && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnSaveNext, st)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnLoad, fmt.Sprintf("Export JSON (%d)", doneCount))
-											st.Enabled = doneCount > 0 && !c.busy
+											st.Enabled = doneCount > 0 && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnExportJSON, st)
 										}),
 									)

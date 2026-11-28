@@ -31,6 +31,8 @@ type compositorModalState struct {
 	statusMsg     string
 	errMsg          string
 	busy            bool
+	openingDialog   bool
+	sessionGen      uint64
 	rotationSteps   int
 	rotatedCacheKey string
 	rotatedCacheImg *image.NRGBA
@@ -86,15 +88,24 @@ func (c *compositorModalState) ensureInit() {
 	c.fileList.Axis = layout.Vertical
 }
 
+func (c *compositorModalState) isBusy() bool {
+	return c.busy || c.openingDialog
+}
+
 func (c *compositorModalState) open(e *EditorUI) {
 	c.ensureInit()
 	c.owner = e
 	c.errMsg = ""
 	e.compositorOpen = true
 	if e.app != nil && c.previewURL != "" {
+		c.sessionGen++
+		gen := c.sessionGen
 		e.runBackend(func() {
 			res, err := e.app.CompositorRefreshPreview()
 			e.postUI(func() {
+				if gen != c.sessionGen || !e.compositorOpen || c.isBusy() {
+					return
+				}
 				if err != nil {
 					// Previous session was cleared; silently drop stale preview
 					c.previewURL = ""
@@ -164,6 +175,7 @@ func (c *compositorModalState) resolveCompositorImage(e *EditorUI, src string) (
 }
 
 func (c *compositorModalState) clearResult() {
+	c.sessionGen++
 	c.previewURL = ""
 	c.previewDims = image.Point{}
 	c.alignedLayers = 0
@@ -197,6 +209,7 @@ func (c *compositorModalState) moveItem(from, to int, e *EditorUI) {
 	if from < 0 || from >= len(c.paths) || to < 0 || to >= len(c.paths) || from == to {
 		return
 	}
+	c.sessionGen++
 	c.syncRotations()
 	c.paths[from], c.paths[to] = c.paths[to], c.paths[from]
 	c.rotations[from], c.rotations[to] = c.rotations[to], c.rotations[from]
@@ -220,6 +233,7 @@ func (c *compositorModalState) rotateItem(idx int, e *EditorUI) {
 	if idx < 0 || idx >= len(c.paths) {
 		return
 	}
+	c.sessionGen++
 	c.rotations[idx] = (c.rotations[idx] + 1) % 4
 	if c.previewURL != "" || c.alignedLayers > 0 {
 		c.clearResult()
@@ -240,6 +254,7 @@ func (c *compositorModalState) removeItem(idx int, e *EditorUI) {
 	if idx < 0 || idx >= len(c.paths) {
 		return
 	}
+	c.sessionGen++
 	c.syncRotations()
 	c.paths = append(c.paths[:idx], c.paths[idx+1:]...)
 	c.rotations = append(c.rotations[:idx], c.rotations[idx+1:]...)
@@ -332,7 +347,7 @@ func middleTruncateLabel(gtx layout.Context, th *material.Theme, size unit.Sp, m
 }
 
 func (c *compositorModalState) addPaths(paths []string, e *EditorUI) {
-	if c.busy || len(paths) == 0 {
+	if c.isBusy() || len(paths) == 0 {
 		return
 	}
 	c.ensureInit()
@@ -359,12 +374,17 @@ func (c *compositorModalState) addPaths(paths []string, e *EditorUI) {
 }
 
 func (c *compositorModalState) handleAddImages(e *EditorUI) {
-	if e.app == nil || c.busy {
+	if e.app == nil || c.isBusy() {
 		return
 	}
+	c.openingDialog = true
 	e.runBackend(func() {
 		paths, err := e.app.CompositorOpenFilesDialog()
 		e.postUI(func() {
+			c.openingDialog = false
+			if !e.compositorOpen {
+				return
+			}
 			if err != nil {
 				c.errMsg = err.Error()
 				return
@@ -375,9 +395,10 @@ func (c *compositorModalState) handleAddImages(e *EditorUI) {
 }
 
 func (c *compositorModalState) handleRun(e *EditorUI) {
-	if e.app == nil || c.busy || len(c.paths) < 2 {
+	if e.app == nil || c.isBusy() || len(c.paths) < 2 {
 		return
 	}
+	c.sessionGen++
 	c.busy = true
 	c.errMsg = ""
 	c.rotationSteps = 0
@@ -430,7 +451,7 @@ func (c *compositorModalState) handleRun(e *EditorUI) {
 }
 
 func (c *compositorModalState) commitMaskStroke(e *EditorUI) {
-	if e.app == nil || len(c.maskStroke) == 0 || c.busy || c.alignedLayers < 2 {
+	if e.app == nil || len(c.maskStroke) == 0 || c.isBusy() || c.alignedLayers < 2 {
 		c.maskStroke = nil
 		return
 	}
@@ -468,7 +489,7 @@ func (c *compositorModalState) commitMaskStroke(e *EditorUI) {
 }
 
 func (c *compositorModalState) handleLoadOutput(e *EditorUI) {
-	if e.app == nil || c.busy || c.previewURL == "" {
+	if e.app == nil || c.isBusy() || c.previewURL == "" {
 		return
 	}
 	doLoad := func() {
@@ -476,6 +497,8 @@ func (c *compositorModalState) handleLoadOutput(e *EditorUI) {
 		if c.orientation != "overlay" {
 			steps = ((c.rotationSteps % 4) + 4) % 4
 		}
+		c.sessionGen++
+		c.busy = true
 		gen := e.beginTransition()
 		e.loading = true
 		e.loadingFull = true
@@ -483,6 +506,7 @@ func (c *compositorModalState) handleLoadOutput(e *EditorUI) {
 		e.runBackend(func() {
 			info, err := e.app.CompositorLoadResult(CompositorLoadResultRequest{RotationSteps: steps})
 			e.postUI(func() {
+				c.busy = false
 				if e.transitionGen != gen {
 					return
 				}
@@ -542,7 +566,7 @@ func (c *compositorModalState) handleOverlayPointer(gtx layout.Context, info vie
 			}
 			return
 		}
-		if pe.Buttons.Contain(pointer.ButtonPrimary) && c.alignedLayers >= 2 && !c.busy && inside {
+		if pe.Buttons.Contain(pointer.ButtonPrimary) && c.alignedLayers >= 2 && !c.isBusy() && inside {
 			gtx.Execute(pointer.GrabCmd{Tag: &c.viewport.canvasTag, ID: pe.PointerID})
 			nx := float32(clampF64(dispX/info.StageWidth, 0, 1))
 			ny := float32(clampF64(dispY/info.StageHeight, 0, 1))
@@ -593,27 +617,28 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 		maxH = unit.Dp(int(float32(gtx.Constraints.Max.Y) * 0.94 / float32(gtx.Metric.PxPerDp)))
 	}
 
-	if c.btnClose.Clicked(gtx) && !c.busy {
+	modalBusy := c.isBusy()
+	if c.btnClose.Clicked(gtx) && !modalBusy {
 		e.compositorOpen = false
 		return
 	}
-	if c.btnAddImages.Clicked(gtx) {
+	if c.btnAddImages.Clicked(gtx) && !modalBusy {
 		c.handleAddImages(e)
 	}
-	if c.btnClearAll.Clicked(gtx) && !c.busy {
+	if c.btnClearAll.Clicked(gtx) && !modalBusy {
 		c.paths = nil
 		c.rotations = nil
 		c.clearResult()
 		c.statusMsg = ""
 	}
-	if c.btnRotCCW.Clicked(gtx) && !c.busy && c.previewURL != "" {
+	if c.btnRotCCW.Clicked(gtx) && !modalBusy && c.previewURL != "" {
 		c.rotationSteps = (c.rotationSteps + 3) % 4
 		c.viewport.Zoom = 1
 		c.viewport.FitWidth = 0
 		c.viewport.ScrollX = 0
 		c.viewport.ScrollY = 0
 	}
-	if c.btnRotCW.Clicked(gtx) && !c.busy && c.previewURL != "" {
+	if c.btnRotCW.Clicked(gtx) && !modalBusy && c.previewURL != "" {
 		c.rotationSteps = (c.rotationSteps + 1) % 4
 		c.viewport.Zoom = 1
 		c.viewport.FitWidth = 0
@@ -623,7 +648,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 	if c.btnFit.Clicked(gtx) {
 		c.viewport.SetZoomKeepCenter(1)
 	}
-	if c.btnUndoMask.Clicked(gtx) && !c.busy && c.alignedLayers >= 2 {
+	if c.btnUndoMask.Clicked(gtx) && !modalBusy && c.alignedLayers >= 2 {
 		c.busy = true
 		e.runBackend(func() {
 			res, err := e.app.CompositorUndoMask()
@@ -641,7 +666,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 			})
 		})
 	}
-	if c.btnClearMasks.Clicked(gtx) && !c.busy && c.alignedLayers >= 2 {
+	if c.btnClearMasks.Clicked(gtx) && !modalBusy && c.alignedLayers >= 2 {
 		c.busy = true
 		e.runBackend(func() {
 			res, err := e.app.CompositorClearMasks()
@@ -659,10 +684,10 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 			})
 		})
 	}
-	if c.btnRun.Clicked(gtx) {
+	if c.btnRun.Clicked(gtx) && !modalBusy {
 		c.handleRun(e)
 	}
-	if c.btnLoadOutput.Clicked(gtx) {
+	if c.btnLoadOutput.Clicked(gtx) && !modalBusy {
 		c.handleLoadOutput(e)
 		return
 	}
@@ -678,19 +703,19 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 		c.rotBtns = append(c.rotBtns, widget.Clickable{})
 	}
 	for i := range c.paths {
-		if !c.busy && c.rotBtns[i].Clicked(gtx) {
+		if !modalBusy && c.rotBtns[i].Clicked(gtx) {
 			c.rotateItem(i, e)
 			break
 		}
-		if i > 0 && !c.busy && c.upBtns[i].Clicked(gtx) {
+		if i > 0 && !modalBusy && c.upBtns[i].Clicked(gtx) {
 			c.moveItem(i, i-1, e)
 			break
 		}
-		if i+1 < len(c.paths) && !c.busy && c.downBtns[i].Clicked(gtx) {
+		if i+1 < len(c.paths) && !modalBusy && c.downBtns[i].Clicked(gtx) {
 			c.moveItem(i, i+1, e)
 			break
 		}
-		if !c.busy && c.delBtns[i].Clicked(gtx) {
+		if !modalBusy && c.delBtns[i].Clicked(gtx) {
 			c.removeItem(i, e)
 			break
 		}
@@ -717,7 +742,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 							return lbl.Layout(gtx)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							if !c.busy {
+							if !c.isBusy() {
 								return layout.Dimensions{}
 							}
 							return drawSpinner(gtx, unit.Dp(16), unit.Dp(2), colBorder, colPrimary)
@@ -727,7 +752,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 							cg.Constraints.Min.X = gtx.Dp(200)
 							cg.Constraints.Max.X = gtx.Dp(225)
 							cg.Constraints.Min.Y = 0
-							return c.ddOrientation.Layout(cg, e.th, e.overlays, oriOpts, c.orientation, !c.busy, func(v string) {
+							return c.ddOrientation.Layout(cg, e.th, e.overlays, oriOpts, c.orientation, !c.isBusy(), func(v string) {
 								if v != c.orientation {
 									c.orientation = v
 									c.clearResult()
@@ -787,22 +812,23 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 					if isOverlay {
 						runLabel = "Align scans"
 					}
+					busy := c.isBusy()
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(8)}.Layout(gtx,
 						layout.Flexed(1, flexSpacer),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							st := defaultButtonStyle(btnPrimary, runLabel)
-							st.Enabled = len(c.paths) >= 2 && !c.busy
-							st.Loading = c.busy
+							st.Enabled = len(c.paths) >= 2 && !busy
+							st.Loading = busy
 							return layoutButton(gtx, e.th, &c.btnRun, st)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							st := defaultButtonStyle(btnLoad, "Load output")
-							st.Enabled = c.previewURL != "" && !c.busy
+							st.Enabled = c.previewURL != "" && !busy
 							return layoutButton(gtx, e.th, &c.btnLoadOutput, st)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							st := defaultButtonStyle(btnSecondary, "Close")
-							st.Enabled = !c.busy
+							st.Enabled = !busy
 							return layoutButton(gtx, e.th, &c.btnClose, st)
 						}),
 					)
@@ -813,6 +839,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 }
 
 func (c *compositorModalState) layoutFilesSection(gtx layout.Context, e *EditorUI) layout.Dimensions {
+	busy := c.isBusy()
 	return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(6)}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(6)}.Layout(gtx,
@@ -823,14 +850,14 @@ func (c *compositorModalState) layoutFilesSection(gtx layout.Context, e *EditorU
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					st := defaultButtonStyle(btnSecondary, "Add images…")
-					st.Enabled = !c.busy
+					st.Enabled = !busy
 					st.FontSize = unit.Sp(11.5)
 					st.Pad = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
 					return layoutButton(gtx, e.th, &c.btnAddImages, st)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					st := defaultButtonStyle(btnSecondary, "Clear all")
-					st.Enabled = len(c.paths) > 0 && !c.busy
+					st.Enabled = len(c.paths) > 0 && !busy
 					st.FontSize = unit.Sp(11.5)
 					st.Pad = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
 					return layoutButton(gtx, e.th, &c.btnClearAll, st)
@@ -905,22 +932,22 @@ func (c *compositorModalState) layoutFilesSection(gtx layout.Context, e *EditorU
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return e.tooltips.Wrap(gtx, fmt.Sprintf("comp-rot-%d", i), rotHint, func(gtx layout.Context) layout.Dimensions {
-										return rowBtn(gtx, &c.rotBtns[i], rotVariant, rotLabel, !c.busy)
+										return rowBtn(gtx, &c.rotBtns[i], rotVariant, rotLabel, !c.isBusy())
 									})
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return e.tooltips.Wrap(gtx, fmt.Sprintf("comp-up-%d", i), upHint, func(gtx layout.Context) layout.Dimensions {
-										return rowBtn(gtx, &c.upBtns[i], btnSecondary, "▲", i > 0 && !c.busy)
+										return rowBtn(gtx, &c.upBtns[i], btnSecondary, "▲", i > 0 && !c.isBusy())
 									})
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return e.tooltips.Wrap(gtx, fmt.Sprintf("comp-down-%d", i), downHint, func(gtx layout.Context) layout.Dimensions {
-										return rowBtn(gtx, &c.downBtns[i], btnSecondary, "▼", i+1 < len(c.paths) && !c.busy)
+										return rowBtn(gtx, &c.downBtns[i], btnSecondary, "▼", i+1 < len(c.paths) && !c.isBusy())
 									})
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return e.tooltips.Wrap(gtx, fmt.Sprintf("comp-del-%d", i), "Remove from sequence.", func(gtx layout.Context) layout.Dimensions {
-										return rowBtn(gtx, &c.delBtns[i], btnSecondary, "✕", !c.busy)
+										return rowBtn(gtx, &c.delBtns[i], btnSecondary, "✕", !c.isBusy())
 									})
 								}),
 							)
@@ -977,7 +1004,7 @@ func (c *compositorModalState) layoutStitchPreviewPane(gtx layout.Context, e *Ed
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			rotBtn := func(gtx layout.Context, clk *widget.Clickable, txt string) layout.Dimensions {
 				st := defaultButtonStyle(btnSecondary, txt)
-				st.Enabled = c.previewURL != "" && !c.busy
+				st.Enabled = c.previewURL != "" && !c.isBusy()
 				st.FontSize = unit.Sp(12)
 				st.Pad = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
 				return layoutButton(gtx, e.th, clk, st)
@@ -1019,7 +1046,7 @@ func (c *compositorModalState) layoutOverlayPreviewPane(gtx layout.Context, e *E
 	dims := c.effectivePreviewDims()
 	viewportDims := dims
 	if c.previewURL != "" {
-		if img, ok := e.resolveMainPreview(c.previewURL); ok && img != nil && !img.Bounds().Empty() {
+		if img, ok := c.resolveCompositorImage(e, c.previewURL); ok && img != nil && !img.Bounds().Empty() {
 			viewportDims = img.Bounds().Size()
 		}
 	}
@@ -1033,6 +1060,7 @@ func (c *compositorModalState) layoutOverlayPreviewPane(gtx layout.Context, e *E
 	if len(layerOpts) == 0 {
 		layerOpts = []uiSelectOption{{Value: "1", Label: "Scan 2"}}
 	}
+	busy := c.isBusy()
 
 	return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(8)}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1047,7 +1075,7 @@ func (c *compositorModalState) layoutOverlayPreviewPane(gtx layout.Context, e *E
 					cg.Constraints.Min.X = gtx.Dp(130)
 					cg.Constraints.Max.X = gtx.Dp(165)
 					cg.Constraints.Min.Y = 0
-					return c.ddLayer.Layout(cg, e.th, e.overlays, layerOpts, fmt.Sprintf("%d", c.activeLayer), c.alignedLayers >= 2 && !c.busy, func(v string) {
+					return c.ddLayer.Layout(cg, e.th, e.overlays, layerOpts, fmt.Sprintf("%d", c.activeLayer), c.alignedLayers >= 2 && !busy, func(v string) {
 						var idx int
 						fmt.Sscanf(v, "%d", &idx)
 						if idx >= 1 {
@@ -1061,7 +1089,7 @@ func (c *compositorModalState) layoutOverlayPreviewPane(gtx layout.Context, e *E
 					return lbl.Layout(gtx)
 				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return c.sldBrush.LayoutFloat(gtx, e.th, c.brushPct, 0.5, 10.0, 0.5, fmt.Sprintf("%.1f%%", c.brushPct), unit.Dp(44), !c.busy,
+					return c.sldBrush.LayoutFloat(gtx, e.th, c.brushPct, 0.5, 10.0, 0.5, fmt.Sprintf("%.1f%%", c.brushPct), unit.Dp(44), !busy,
 						func(v float64) { c.brushPct = v }, nil)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1070,19 +1098,19 @@ func (c *compositorModalState) layoutOverlayPreviewPane(gtx layout.Context, e *E
 					return lbl.Layout(gtx)
 				}),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return c.sldFeather.LayoutInt(gtx, e.th, c.featherPct, 0, 100, "%", unit.Dp(40), !c.busy,
+					return c.sldFeather.LayoutInt(gtx, e.th, c.featherPct, 0, 100, "%", unit.Dp(40), !busy,
 						func(v int) { c.featherPct = v }, nil)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					st := defaultButtonStyle(btnSecondary, "Undo")
-					st.Enabled = c.alignedLayers >= 2 && !c.busy
+					st.Enabled = c.alignedLayers >= 2 && !busy
 					st.FontSize = unit.Sp(11.5)
 					st.Pad = layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(8), Right: unit.Dp(8)}
 					return layoutButton(gtx, e.th, &c.btnUndoMask, st)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					st := defaultButtonStyle(btnSecondary, "Clear")
-					st.Enabled = c.alignedLayers >= 2 && !c.busy
+					st.Enabled = c.alignedLayers >= 2 && !busy
 					st.FontSize = unit.Sp(11.5)
 					st.Pad = layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(8), Right: unit.Dp(8)}
 					return layoutButton(gtx, e.th, &c.btnClearMasks, st)
@@ -1113,7 +1141,7 @@ func (c *compositorModalState) layoutOverlayPreviewPane(gtx layout.Context, e *E
 				return c.viewport.Layout(
 					gtx,
 					e.th,
-					func(src string) (*image.NRGBA, bool) { return e.resolveMainPreview(src) },
+					func(src string) (*image.NRGBA, bool) { return c.resolveCompositorImage(e, src) },
 					c.previewURL,
 					viewportDims,
 					c.previewURL == "",

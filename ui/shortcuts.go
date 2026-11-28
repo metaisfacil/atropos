@@ -96,13 +96,9 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 		}
 		return
 	}
-	if e.calibrationOpen {
-		if ke.Name == key.NameEscape {
-			e.calibState.requestClose()
-		} else if ke.Modifiers.Contain(key.ModShortcut) && strings.EqualFold(string(ke.Name), "Z") {
-			e.calibState.undoCorner()
-		} else if (ke.Name == key.NameReturn || ke.Name == key.NameEnter) && len(e.calibState.corners) == 4 {
-			e.calibState.saveAndNext()
+	if e.aboutOpen {
+		if ke.Name == key.NameEscape || ke.Name == key.NameReturn || ke.Name == key.NameEnter {
+			e.aboutOpen = false
 		}
 		return
 	}
@@ -114,8 +110,18 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 		}
 		return
 	}
+	if e.calibrationOpen {
+		if ke.Name == key.NameEscape {
+			e.calibState.requestClose()
+		} else if ke.Modifiers.Contain(key.ModShortcut) && strings.EqualFold(string(ke.Name), "Z") {
+			e.calibState.undoCorner()
+		} else if (ke.Name == key.NameReturn || ke.Name == key.NameEnter) && len(e.calibState.corners) == 4 {
+			e.calibState.saveAndNext()
+		}
+		return
+	}
 	if e.compositorOpen {
-		if ke.Name == key.NameEscape && !e.compositorState.busy {
+		if ke.Name == key.NameEscape && !e.compositorState.isBusy() {
 			e.compositorOpen = false
 		}
 		return
@@ -123,12 +129,6 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 	if e.optionsOpen {
 		if ke.Name == key.NameEscape {
 			e.optionsOpen = false
-		}
-		return
-	}
-	if e.aboutOpen {
-		if ke.Name == key.NameEscape || ke.Name == key.NameReturn || ke.Name == key.NameEnter {
-			e.aboutOpen = false
 		}
 		return
 	}
