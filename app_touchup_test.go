@@ -301,6 +301,11 @@ func TestTouchupConcurrentWithEditsAndSaveHasNoDataRace(t *testing.T) {
 }
 
 func TestSaveAllSettingsConcurrentWithIOPaintFillIsRaceFree(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("AppData", cfgDir)
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("HOME", cfgDir)
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))

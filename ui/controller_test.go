@@ -3421,5 +3421,56 @@ func TestStackedModalEscapeMatchesVisualTopmostOrder(t *testing.T) {
 	}
 }
 
+func TestTouchupBrushRemainsActiveAfterStrokeWhenConfigured(t *testing.T) {
+	tb := &touchupHistoryStubBackend{stubBackend: newStubBackend()}
+	ui := NewEditorUI(tb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "sticky_touchup_ui.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	ui.ApplyNormalCrop(20, 20, 140, 120)
+
+	if !ui.settings.TouchupRemainsActive {
+		t.Fatal("expected default TouchupRemainsActive to be true")
+	}
+	ui.useTouchupTool = true
+	ui.touchupCursor = &touchupCursorState{X: 10, Y: 10}
+	ui.touchupStrokes = []TouchUpPoint{{X: 10, Y: 10}}
+	ui.commitTouchup()
+	reqID := tb.lastReqID
+	ui.onTouchupDone(touchUpDoneEvent{
+		RequestID: reqID,
+		Preview:   ui.preview,
+		Width:     120,
+		Height:    100,
+		Message:   "Touch-up applied.",
+	})
+	if !ui.useTouchupTool {
+		t.Fatal("expected useTouchupTool to remain true when TouchupRemainsActive is true")
+	}
+
+	// Second stroke commits cleanly without re-toggling the tool.
+	ui.touchupStrokes = []TouchUpPoint{{X: 25, Y: 25}}
+	ui.commitTouchup()
+	if !ui.touchupPending || tb.lastReqID == reqID {
+		t.Fatalf("expected second stroke pending with new reqID: pending=%v reqID=%d prev=%d", ui.touchupPending, tb.lastReqID, reqID)
+	}
+
+	// When disabled, stroke completion deactivates the brush and clears cursor.
+	ui.settings.TouchupRemainsActive = false
+	ui.onTouchupDone(touchUpDoneEvent{
+		RequestID: tb.lastReqID,
+		Preview:   ui.preview,
+		Width:     120,
+		Height:    100,
+		Message:   "Touch-up applied.",
+	})
+	if ui.useTouchupTool || ui.touchupCursor != nil {
+		t.Fatalf("expected TouchupRemainsActive=false to deactivate brush and cursor: active=%v cursor=%v", ui.useTouchupTool, ui.touchupCursor)
+	}
+}
+
 
 

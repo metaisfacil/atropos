@@ -16,11 +16,23 @@ func settingsFilePath() (string, error) {
 	return filepath.Join(dir, "atropos", "settings.json"), nil
 }
 
+func (a *App) applyBackendSettingsLocked(s AllSettings) {
+	a.touchupBackend = s.TouchupBackend
+	a.iopaintURL = s.IOPaintURL
+	a.warpFillMode = s.WarpFillMode
+	if c, err := parseHexColor(s.WarpFillColor); err == nil {
+		a.warpFillColor = c
+	}
+	a.discCenterCutout = s.DiscCenterCutout
+	a.discCutoutPercent = s.DiscCutoutPercent
+}
+
 // GetAllSettings reads the settings file and returns its contents.
 // If the file does not exist the compiled-in defaults are returned with
 // Initialized=false so the frontend can migrate any legacy localStorage
 // values before they are lost.
 func (a *App) GetAllSettings() AllSettings {
+	a.touchupMu.Lock()
 	defaults := AllSettings{
 		TouchupBackend:            a.touchupBackend,
 		IOPaintURL:                a.iopaintURL,
@@ -41,6 +53,7 @@ func (a *App) GetAllSettings() AllSettings {
 		AutoDetectOnModeSwitch:    true,
 		Initialized:               false,
 	}
+	a.touchupMu.Unlock()
 
 	path, err := settingsFilePath()
 	if err != nil {
@@ -50,12 +63,15 @@ func (a *App) GetAllSettings() AllSettings {
 	if err != nil {
 		return defaults // file not yet created; Initialized stays false
 	}
-	var s AllSettings
+	s := defaults
 	if err := json.Unmarshal(data, &s); err != nil {
 		a.logf("GetAllSettings: parse error: %v", err)
 		return defaults
 	}
 	s = sanitizeSettings(s)
+	a.touchupMu.Lock()
+	a.applyBackendSettingsLocked(s)
+	a.touchupMu.Unlock()
 	s.Initialized = true
 	a.logf("GetAllSettings: loaded from %s", path)
 	return s
@@ -113,14 +129,7 @@ func (a *App) SaveAllSettings(s AllSettings) error {
 	if discChanged {
 		a.redoStack = nil
 	}
-	a.touchupBackend = s.TouchupBackend
-	a.iopaintURL = s.IOPaintURL
-	a.warpFillMode = s.WarpFillMode
-	if c, err := parseHexColor(s.WarpFillColor); err == nil {
-		a.warpFillColor = c
-	}
-	a.discCenterCutout = s.DiscCenterCutout
-	a.discCutoutPercent = s.DiscCutoutPercent
+	a.applyBackendSettingsLocked(s)
 	a.touchupMu.Unlock()
 
 	// Persist to file.
