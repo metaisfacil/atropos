@@ -3045,5 +3045,109 @@ func TestSyncBackendLinesUsesSetLinesNotClearLines(t *testing.T) {
 	}
 }
 
+func TestDiscSelectionLevelsSliderSyncOnClearAndCtrlA(t *testing.T) {
+	sb := &autoContrastSliderStubBackend{
+		stubBackend: newStubBackend(),
+		acBlack:     55,
+		acWhite:     205,
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "disc_sel_sync.png", 240, 240)
+	ui.SwitchMode("disc")
+	ui.LoadFile(scan)
+	ui.applyDrawDisc(120, 120, 80)
+
+	// Apply whole-disc Levels (40, 220).
+	ui.handleLevelsCommit(40, 220)
+	if ui.blackPoint != 40 || ui.whitePoint != 220 || ui.discBlackPoint != 40 || ui.discWhitePoint != 220 {
+		t.Fatalf("whole-disc levels did not sync: ui=(%d,%d) disc=(%d,%d)",
+			ui.blackPoint, ui.whitePoint, ui.discBlackPoint, ui.discWhitePoint)
+	}
+
+	// Select whole image with Ctrl+A -> sliders reset to 0/255, whole-disc baseline kept at (40,220).
+	ui.adjustmentSelectionActive = true
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("A"), Modifiers: key.ModShortcut, State: key.Press})
+	if ui.blackPoint != 0 || ui.whitePoint != 255 {
+		t.Fatalf("Ctrl+A did not reset sliders to 0/255: (%d,%d)", ui.blackPoint, ui.whitePoint)
+	}
+
+	// Clear selection without editing via Ctrl+D -> restores whole-disc (40, 220).
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("D"), Modifiers: key.ModShortcut, State: key.Press})
+	if ui.blackPoint != 40 || ui.whitePoint != 220 {
+		t.Fatalf("Ctrl+D without selection edit did not restore whole-disc sliders: (%d,%d)", ui.blackPoint, ui.whitePoint)
+	}
+
+	// Draw selection and commit selection AutoContrast (55, 205), which bakes whole-disc levels.
+	ui.adjustmentRect = &rectI{X1: 10, Y1: 10, X2: 60, Y2: 60}
+	ui.handleAutoContrast()
+	if ui.blackPoint != 55 || ui.whitePoint != 205 || ui.discBlackPoint != 0 || ui.discWhitePoint != 255 {
+		t.Fatalf("selection AutoContrast mismatch: ui=(%d,%d) disc=(%d,%d)",
+			ui.blackPoint, ui.whitePoint, ui.discBlackPoint, ui.discWhitePoint)
+	}
+
+	// Clearing selection after selection edit resets sliders to baked neutral (0, 255).
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("D"), Modifiers: key.ModShortcut, State: key.Press})
+	if ui.blackPoint != 0 || ui.whitePoint != 255 {
+		t.Fatalf("Ctrl+D after selection edit left stale selection sliders: (%d,%d)", ui.blackPoint, ui.whitePoint)
+	}
+}
+
+func TestOptionsDiscCutoutDisabledWhileBusy(t *testing.T) {
+	sb := newStubBackend()
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "opt_cutout_busy.png", 240, 240)
+	ui.SwitchMode("disc")
+	ui.LoadFile(scan)
+	ui.applyDrawDisc(120, 120, 80)
+
+	initial := ui.settings.DiscCenterCutout
+	ui.touchupPending = true // isBusy() == true
+	ui.optionsState.open(ui)
+	ui.optionsState.activeTab = "modes"
+	ui.optionsState.chkDiscCutout.Click()
+
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(900, 760)),
+		Now:         time.Now(),
+	}
+	ui.optionsState.layout(gtx, ui)
+	if ui.settings.DiscCenterCutout != initial {
+		t.Fatalf("Options toggled DiscCenterCutout while busy: got %v want %v", ui.settings.DiscCenterCutout, initial)
+	}
+
+	ui.handleDiscCutoutCommit(25)
+	if ui.settings.DiscCutoutPercent == 25 {
+		t.Fatal("handleDiscCutoutCommit modified cutout percent while discActive && isBusy()")
+	}
+}
+
+func TestInvalidateDiscShiftLiveResetsWarmWant(t *testing.T) {
+	sb := newStubBackend()
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	ui.discShiftWarm = &discShiftLiveLayer{}
+	ui.discShiftWarmWant = discShiftWarmWant{eligible: true, key: discShiftLiveKey{source: "/preview/a.jpg"}}
+	ui.invalidateDiscShiftLive()
+	if ui.discShiftWarmWant != (discShiftWarmWant{}) || ui.discShiftWarm != nil {
+		t.Fatalf("invalidateDiscShiftLive did not reset warm want/cache: want=%+v warm=%v", ui.discShiftWarmWant, ui.discShiftWarm)
+	}
+
+	ui.discShiftWarmWant = discShiftWarmWant{eligible: true, key: discShiftLiveKey{source: "/preview/a.jpg"}}
+	ui.setPreview("/preview/b.jpg")
+	if ui.discShiftWarmWant != (discShiftWarmWant{}) {
+		t.Fatalf("setPreview did not reset warm want on new preview: %+v", ui.discShiftWarmWant)
+	}
+}
+
 
 

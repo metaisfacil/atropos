@@ -392,6 +392,7 @@ func (e *EditorUI) maybeWarmDiscShift() {
 func (e *EditorUI) invalidateDiscShiftLive() {
 	e.discShiftWarm = nil
 	e.discShiftWarmGen++
+	e.discShiftWarmWant = discShiftWarmWant{}
 	if l := e.discShiftLive; l != nil {
 		if l.dragging || l.pending > 0 {
 			l.stale = true

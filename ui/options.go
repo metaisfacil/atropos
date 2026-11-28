@@ -341,11 +341,12 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 		)
 
 	case "modes":
-		if o.chkDiscCutout.Clicked(gtx) {
+		discControlsEnabled := !e.discActive || !e.isBusy()
+		if o.chkDiscCutout.Clicked(gtx) && discControlsEnabled {
 			next := s
 			next.DiscCenterCutout = !s.DiscCenterCutout
 			e.saveSettings(next)
-			if e.discActive && e.app != nil && !e.isBusy() {
+			if e.discActive && e.app != nil {
 				gen := e.transitionGen
 				e.runBackend(func() {
 					res, err := e.app.SetDiscSettings(DiscSettings{
@@ -381,14 +382,14 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 		items := []layout.FlexChild{
 			sectionTitle("Disc Mode"),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layoutCheckbox(gtx, e.th, &o.chkDiscCutout, s.DiscCenterCutout, "Center hole cutout", "", true)
+				return layoutCheckbox(gtx, e.th, &o.chkDiscCutout, s.DiscCenterCutout, "Center hole cutout", "", discControlsEnabled)
 			}),
 		}
 		if s.DiscCenterCutout {
 			items = append(items, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return e.layoutLabeledSlider(gtx, "Default Cutout %", "opt_disc_cutout", "Center hole percentage of disc radius",
 					func(gtx layout.Context) layout.Dimensions {
-						return o.sldDiscCutoutPct.LayoutInt(gtx, e.th, s.DiscCutoutPercent, 0, 50, "%", unit.Dp(44), true,
+						return o.sldDiscCutoutPct.LayoutInt(gtx, e.th, s.DiscCutoutPercent, 0, 50, "%", unit.Dp(44), discControlsEnabled,
 							func(v int) { e.settings.DiscCutoutPercent = v },
 							func(v int) { e.handleDiscCutoutCommit(v) },
 						)

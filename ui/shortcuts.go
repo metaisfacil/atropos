@@ -166,15 +166,14 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 			return
 		}
 		e.adjustmentRect = &rectI{X1: 0, Y1: 0, X2: e.realImageDims.X, Y2: e.realImageDims.Y}
+		e.blackPoint = 0
+		e.whitePoint = 255
 		e.showStatus("Whole image selected")
 		return
 	}
 	if shortcutMod && lower == "d" && (e.adjustmentSelectionActive || e.adjustmentRect != nil) {
 		e.adjustmentRect = nil
-		if !e.discActive {
-			e.blackPoint = 0
-			e.whitePoint = 255
-		}
+		e.resetLevelsSlidersForWholeImage()
 		e.showStatus("Adjustment selection cleared")
 		return
 	}

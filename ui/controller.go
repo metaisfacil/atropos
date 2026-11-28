@@ -182,6 +182,8 @@ type EditorUI struct {
 	useStretch                bool
 	blackPoint                int
 	whitePoint                int
+	discBlackPoint            int
+	discWhitePoint            int
 	adjustmentSelectionActive bool
 	adjustmentRect            *rectI
 	adjustmentDragActive      bool
@@ -366,6 +368,8 @@ func NewEditorUI(a Backend, win *app.Window, cfg Config) *EditorUI {
 		adjustmentDragKind: "none",
 		blackPoint:        0,
 		whitePoint:        255,
+		discBlackPoint:    0,
+		discWhitePoint:    255,
 		descreenThresh:    93,
 		descreenRadius:    18,
 		descreenMiddle:    6,
@@ -711,6 +715,7 @@ func (e *EditorUI) setPreview(url string) {
 	if url != e.preview {
 		e.discShiftWarm = nil
 		e.discShiftWarmGen++
+		e.discShiftWarmWant = discShiftWarmWant{}
 	}
 	e.preview = url
 	e.invalidate()
@@ -784,6 +789,18 @@ func (e *EditorUI) resetImageState(clearCornerCache bool) {
 
 	e.blackPoint = 0
 	e.whitePoint = 255
+	e.discBlackPoint = 0
+	e.discWhitePoint = 255
+}
+
+func (e *EditorUI) resetLevelsSlidersForWholeImage() {
+	if e.discActive {
+		e.blackPoint = e.discBlackPoint
+		e.whitePoint = clamp(e.discWhitePoint, e.blackPoint+1, 255)
+		return
+	}
+	e.blackPoint = 0
+	e.whitePoint = 255
 }
 
 func (e *EditorUI) clearAdjustmentSelection() {
@@ -797,12 +814,16 @@ func (e *EditorUI) clearAdjustmentSelection() {
 }
 
 func (e *EditorUI) clearGeometrySelections() {
+	hadAdj := e.adjustmentRect != nil
 	e.adjustmentRect = nil
 	e.adjustmentDragActive = false
 	e.adjustmentDragKind = "none"
 	e.adjustmentDragPending = false
 	e.adjustmentHandleDrag = ""
 	e.adjustmentMoveDrag = nil
+	if hadAdj {
+		e.resetLevelsSlidersForWholeImage()
+	}
 	e.normalRect = nil
 	e.normalDragKind = "none"
 	e.normalDragPending = false
@@ -1359,6 +1380,8 @@ func (e *EditorUI) applyDrawDisc(cx, cy, radius int) {
 			e.canRecrop = true
 			e.blackPoint = 0
 			e.whitePoint = 255
+			e.discBlackPoint = 0
+			e.discWhitePoint = 255
 			e.unsavedChanges = true
 		})
 	})
@@ -1515,20 +1538,21 @@ func (e *EditorUI) handleDiscFeatherCommit(size int) {
 }
 
 func (e *EditorUI) handleDiscCutoutCommit(pct int) {
-	if e.app == nil {
+	if e.app == nil || (e.discActive && e.isBusy()) {
 		return
 	}
 	next := e.settings
 	next.DiscCutoutPercent = clamp(pct, 0, 50)
 	e.settings = next
 	cfg := next
+	discActive := e.discActive
 	gen := e.transitionGen
 	e.runBackend(func() {
 		if err := e.app.SaveAllSettings(cfg); err != nil {
 			e.postUI(func() { e.showError(err) })
 			return
 		}
-		if e.discActive {
+		if discActive {
 			res, err := e.app.SetDiscSettings(DiscSettings{
 				CenterCutout:  cfg.DiscCenterCutout,
 				CutoutPercent: cfg.DiscCutoutPercent,
@@ -1707,6 +1731,8 @@ func (e *EditorUI) handleSkipCrop() {
 			e.canRecrop = true
 			e.blackPoint = 0
 			e.whitePoint = 255
+			e.discBlackPoint = 0
+			e.discWhitePoint = 255
 			e.detectedCornerPts = nil
 			e.cornersDetected = false
 			if res != nil {
@@ -1818,6 +1844,8 @@ func (e *EditorUI) handleResetAction() {
 	e.clearAdjustmentSelection()
 	e.blackPoint = 0
 	e.whitePoint = 255
+	e.discBlackPoint = 0
+	e.discWhitePoint = 255
 
 	applyResetResponse := func(res *ProcessResult, err error, restoreCorners bool) {
 		if e.transitionGen != gen {
@@ -1984,6 +2012,8 @@ func (e *EditorUI) handleHistory(redo bool) {
 			if res.HasHistoryFeatherSize {
 				e.featherSize = res.HistoryFeatherSize
 			}
+			e.discBlackPoint = 0
+			e.discWhitePoint = 255
 			if res.DiscRadius > 0 {
 				e.discActive = true
 				e.discCenter = image.Pt(res.DiscCenterX, res.DiscCenterY)
@@ -1991,6 +2021,10 @@ func (e *EditorUI) handleHistory(redo bool) {
 				e.discRotation = res.DiscRotation
 				if e.discInitialRadius == 0 {
 					e.discInitialRadius = res.DiscRadius
+				}
+				if res.White > res.Black {
+					e.discBlackPoint = clamp(res.Black, 0, 254)
+					e.discWhitePoint = clamp(res.White, e.discBlackPoint+1, 255)
 				}
 			}
 			if res.Black != 0 || res.White != 0 || res.Black < res.White {
@@ -2104,6 +2138,15 @@ func (e *EditorUI) handleAutoContrast() {
 				if res.White > res.Black {
 					e.blackPoint = clamp(res.Black, 0, 254)
 					e.whitePoint = clamp(res.White, e.blackPoint+1, 255)
+					if e.discActive {
+						if sel == nil {
+							e.discBlackPoint = e.blackPoint
+							e.discWhitePoint = e.whitePoint
+						} else {
+							e.discBlackPoint = 0
+							e.discWhitePoint = 255
+						}
+					}
 				}
 				if res.DescreenReset {
 					e.useDescreenTool = false
@@ -2217,11 +2260,21 @@ func (e *EditorUI) handleLevelsCommit(black, white int) {
 	}
 	e.blackPoint = clamp(black, 0, 254)
 	e.whitePoint = clamp(white, e.blackPoint+1, 255)
+	sel := e.activeSelection()
+	if e.discActive {
+		if sel == nil {
+			e.discBlackPoint = e.blackPoint
+			e.discWhitePoint = e.whitePoint
+		} else {
+			e.discBlackPoint = 0
+			e.discWhitePoint = 255
+		}
+	}
 	gen := e.transitionGen
 	req := SetLevelsRequest{
 		Black:     e.blackPoint,
 		White:     e.whitePoint,
-		Selection: e.activeSelection(),
+		Selection: sel,
 	}
 	e.runBackend(func() {
 		res, err := e.app.SetLevels(req)

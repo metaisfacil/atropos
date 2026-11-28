@@ -803,6 +803,8 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			e.dragging = false
 			e.dragStart = nil
 			e.dragCurrent = nil
+			e.blackPoint = 0
+			e.whitePoint = 255
 			return
 		}
 		if e.adjustmentToolReady() && (e.dragging || e.adjustmentDragActive) {

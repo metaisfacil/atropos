@@ -311,7 +311,10 @@ func (a *App) discSelectionLevels(req SetLevelsRequest, selRect image.Rectangle,
 	a.redoStack = nil
 	a.descreenBaseImage, a.descreenResultImage, a.descreenSelection = nil, nil, adjustmentSelectionKey{}
 	if a.levelsBaseImage == nil || a.levelsSelection != selKey {
-		a.bakePostDiscLevelsIntoSource()
+		if a.postDiscBlack != 0 || a.postDiscWhite != 255 {
+			a.saveUndo()
+			a.bakePostDiscLevelsIntoSource()
+		}
 		a.levelsBaseImage, a.levelsSelection = a.discBaseImage, selKey
 	}
 	base := a.levelsBaseImage

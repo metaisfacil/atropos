@@ -420,3 +420,45 @@ func TestDiscWholeLevelsThenSelectionAutoContrastDoesNotDoubleStretch(t *testing
 		t.Fatalf("Undo did not restore pre-bake postDiscBlack/White: got (%d,%d), want (40,220)", a.postDiscBlack, a.postDiscWhite)
 	}
 }
+
+func TestDiscSelectionLevelsBakeIsUndoableAndDoesNotFloodUndo(t *testing.T) {
+	a := newTestApp(240, 240)
+	for y := 0; y < 240; y++ {
+		for x := 0; x < 240; x++ {
+			v := uint8(80)
+			if x >= 120 {
+				v = 130
+			}
+			a.currentImage.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	a.discCenterCutout = false
+	if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 120, CenterY: 120, Radius: 80}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetLevels(SetLevelsRequest{Black: 40, White: 220}); err != nil {
+		t.Fatal(err)
+	}
+	undoBefore := len(a.undoStack)
+	sel := &AdjustmentSelection{X1: 20, Y1: 40, X2: 140, Y2: 120}
+
+	// First slider tick bakes whole-disc levels with one undo snapshot; second tick must not push another.
+	if _, err := a.SetLevels(SetLevelsRequest{Black: 10, White: 210, Selection: sel}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.undoStack) != undoBefore+1 {
+		t.Fatalf("first selection SetLevels tick pushed %d undo steps, want 1", len(a.undoStack)-undoBefore)
+	}
+	if _, err := a.SetLevels(SetLevelsRequest{Black: 20, White: 200, Selection: sel}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.undoStack) != undoBefore+1 {
+		t.Fatalf("second selection SetLevels tick flooded undo stack: got %d want %d", len(a.undoStack), undoBefore+1)
+	}
+	if _, err := a.Undo(); err != nil {
+		t.Fatal(err)
+	}
+	if a.postDiscBlack != 40 || a.postDiscWhite != 220 {
+		t.Fatalf("Undo did not restore pre-bake whole-disc levels: got (%d,%d), want (40,220)", a.postDiscBlack, a.postDiscWhite)
+	}
+}
