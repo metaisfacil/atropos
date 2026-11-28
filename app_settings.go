@@ -98,15 +98,21 @@ func sanitizeSettings(s AllSettings) AllSettings {
 func (a *App) SaveAllSettings(s AllSettings) error {
 	s = sanitizeSettings(s)
 
+	a.touchupMu.Lock()
+	discChanged := a.discCenterCutout != s.DiscCenterCutout || a.discCutoutPercent != s.DiscCutoutPercent
+	a.touchupMu.Unlock()
+
 	// Disc parameter edits branch redo; history synchronization supplies the
 	// parameters already restored in the backend and keeps redo intact.
-	if a.discCenterCutout != s.DiscCenterCutout || a.discCutoutPercent != s.DiscCutoutPercent {
+	if discChanged {
 		a.cancelTouchup()
-		a.redoStack = nil
 	}
 
 	// Apply backend-relevant fields immediately under touchupMu.
 	a.touchupMu.Lock()
+	if discChanged {
+		a.redoStack = nil
+	}
 	a.touchupBackend = s.TouchupBackend
 	a.iopaintURL = s.IOPaintURL
 	a.warpFillMode = s.WarpFillMode

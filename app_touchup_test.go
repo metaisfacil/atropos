@@ -6,8 +6,11 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -295,4 +298,54 @@ func TestTouchupConcurrentWithEditsAndSaveHasNoDataRace(t *testing.T) {
 		t.Fatalf("Undo: %v", err)
 	}
 	time.Sleep(25 * time.Millisecond)
+}
+
+func TestSaveAllSettingsConcurrentWithIOPaintFillIsRaceFree(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	origFill := patchMatchFill
+	defer func() { patchMatchFill = origFill }()
+	patchMatchFill = func(ctx context.Context, src *image.NRGBA, mask *image.Alpha, patchSize, iterations int) (*image.NRGBA, error) {
+		return raster.CloneNRGBA(src), nil
+	}
+
+	a := newTestApp(64, 64)
+	a.touchupBackend = "iopaint"
+	a.iopaintURL = srv.URL
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 12; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = a.SaveAllSettings(AllSettings{
+				TouchupBackend: "iopaint",
+				IOPaintURL:     srv.URL,
+				WarpFillMode:   "clamp",
+				WarpFillColor:  "#ffffff",
+				CropEdgePixels: 3,
+			})
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	src := solidTouchupTestImage(120)
+	mask := image.NewAlpha(image.Rect(0, 0, 4, 4))
+	mask.SetAlpha(1, 1, color.Alpha{A: 255})
+	for i := 0; i < 6; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_, _ = a.iopaintFill(ctx, src, mask)
+		cancel()
+	}
+	close(stop)
+	wg.Wait()
 }

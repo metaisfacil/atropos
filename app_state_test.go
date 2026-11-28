@@ -256,6 +256,12 @@ func TestBuildPostSaveCommandArgsSubstitutesPathAndPercentS(t *testing.T) {
 	if _, _, ok := buildPostSaveCommandArgs("   ", path); ok {
 		t.Fatal("blank command line should return ok=false")
 	}
+
+	pctPath := `C:\scans\100%safe\out.png`
+	exe, args, ok = buildPostSaveCommandArgs(`tool --in="{path}" --label %s`, pctPath)
+	if !ok || exe != "tool" || args[0] != "--in="+pctPath || args[2] != pctPath {
+		t.Fatalf("single-pass replacement failed with %%s in path: exe=%q args=%v", exe, args)
+	}
 }
 
 func TestSaveImageDoesNotDuplicateCLIPostSaveOrQuit(t *testing.T) {

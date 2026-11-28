@@ -168,7 +168,10 @@ func (a *App) iopaintFill(ctx context.Context, src *image.NRGBA, mask *image.Alp
 	}
 	a.logf("TouchUp IOPaint: request marshalled (%d bytes) in %s", len(bodyBytes), time.Since(phaseStarted))
 
-	endpoint := strings.TrimRight(a.iopaintURL, "/") + "/api/v1/inpaint"
+	a.touchupMu.Lock()
+	baseURL := a.iopaintURL
+	a.touchupMu.Unlock()
+	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/inpaint"
 	a.logf("TouchUp IOPaint: POST %s (body=%d bytes)", endpoint, len(bodyBytes))
 
 	phaseStarted = time.Now()

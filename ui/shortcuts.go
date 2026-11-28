@@ -144,14 +144,14 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 	if shortcutMod && lower == "o" {
-		if e.loadingFull || e.savingImage || e.openingSaveDialog {
+		if e.isBusy() {
 			return
 		}
 		e.handleLoadImage()
 		return
 	}
 	if shortcutMod && lower == "v" {
-		if e.anyEditorFocused || e.loadingFull || e.savingImage || e.openingSaveDialog {
+		if e.anyEditorFocused || e.isBusy() {
 			return
 		}
 		e.handlePasteImage()

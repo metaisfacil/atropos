@@ -406,7 +406,7 @@ func (e *EditorUI) RunWindowLoop() error {
 		case app.DestroyEvent:
 			return ev.Err
 		case *app.ClosingEvent:
-			if !e.allowClose && e.unsavedChanges {
+			if !e.allowClose && (e.unsavedChanges || e.savingImage || e.openingSaveDialog) {
 				ev.Abort()
 				e.handleCloseRequest()
 			}
@@ -840,7 +840,7 @@ func (e *EditorUI) clearTouchupState() {
 }
 
 func (e *EditorUI) handleLoadImage() {
-	if e.app == nil {
+	if e.app == nil || e.isBusy() {
 		return
 	}
 	e.runBackend(func() {
@@ -859,7 +859,7 @@ func (e *EditorUI) handleLoadImage() {
 }
 
 func (e *EditorUI) handlePasteImage() {
-	if e.app == nil {
+	if e.app == nil || e.isBusy() {
 		return
 	}
 	doPaste := func() {
@@ -938,7 +938,7 @@ func (e *EditorUI) handleDroppedFiles(paths []string) {
 			}
 			return
 		}
-		if e.hasOpenModal() {
+		if e.hasOpenModal() || e.isBusy() {
 			return
 		}
 		for _, p := range paths {
@@ -1109,6 +1109,7 @@ func (e *EditorUI) handleModeSwitch(nextMode string) {
 				if e.transitionGen != gen {
 					return
 				}
+				e.pendingPostCropReset = false
 				e.mode = departing
 				e.showError(err)
 			})
@@ -1930,10 +1931,20 @@ func (e *EditorUI) handleHistory(redo bool) {
 		return
 	}
 	if e.touchupPending {
-		e.beginTransition()
-		e.touchupStrokes = nil
-		e.showStatus("Touch-up cancelled")
-		return
+		if e.app.CancelTouchup() {
+			e.transitionGen++
+			e.detectGen++
+			e.activeTouchupReqID = 0
+			e.cancelActiveCanvasDrag()
+			e.clearDiscShiftLive()
+			e.touchupPending = false
+			e.touchupStrokes = nil
+			e.showStatus("Touch-up cancelled")
+			return
+		}
+		if redo {
+			return
+		}
 	}
 	gen := e.beginTransition()
 	e.optimisticCrop = nil
@@ -2484,6 +2495,9 @@ func (e *EditorUI) handleSaveImage(afterSave func()) {
 				}
 				e.postUI(func() {
 					e.savingImage = false
+					if e.transitionGen != gen {
+						return
+					}
 					e.loading = false
 					e.loadingMessage = ""
 					if saveErr != nil {
@@ -2529,6 +2543,10 @@ func (e *EditorUI) flushPendingSave() {
 }
 
 func (e *EditorUI) handleCloseRequest() {
+	if e.savingImage || e.openingSaveDialog {
+		e.showStatus("Save in progress…")
+		return
+	}
 	if !e.unsavedChanges {
 		e.allowClose = true
 		if e.win != nil {

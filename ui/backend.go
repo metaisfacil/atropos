@@ -172,7 +172,7 @@ type Backend interface {
 	SetLevels(req SetLevelsRequest) (*ProcessResult, error)
 	CopySelectionToClipboard(selection AdjustmentSelection) (string, error)
 	TouchUpApplyStrokes(request TouchUpStrokeRequest) (*ProcessResult, error)
-	CancelTouchup()
+	CancelTouchup() bool
 
 	ResolvePreviewImage(previewURL string) (*image.NRGBA, bool)
 	ResolveCalibrationImage(previewURL string) (*image.NRGBA, bool)

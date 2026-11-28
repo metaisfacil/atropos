@@ -188,7 +188,7 @@ func (s *stubBackend) DustRemoval(DustRemovalRequest) (*ProcessResult, error)   
 func (s *stubBackend) SetLevels(SetLevelsRequest) (*ProcessResult, error)                   { return s.cleanResult(""), nil }
 func (s *stubBackend) CopySelectionToClipboard(AdjustmentSelection) (string, error)         { return "", nil }
 func (s *stubBackend) TouchUpApplyStrokes(TouchUpStrokeRequest) (*ProcessResult, error)   { return s.cleanResult(""), nil }
-func (s *stubBackend) CancelTouchup()                                                       {}
+func (s *stubBackend) CancelTouchup() bool                                                  { return false }
 func (s *stubBackend) ResolvePreviewImage(url string) (*image.NRGBA, bool) {
 	img, ok := s.previews[url]
 	return img, ok
@@ -2234,19 +2234,24 @@ func TestTouchupPreservesAdjustmentSelectionAndClearsStaleGeometryRects(t *testi
 
 type touchupHistoryStubBackend struct {
 	*stubBackend
-	cancelCalls int
-	undoCalls   int
-	redoCalls   int
-	lastReqID   uint64
+	cancelCalls   int
+	undoCalls     int
+	redoCalls     int
+	lastReqID     uint64
+	touchupActive bool
 }
 
 func (s *touchupHistoryStubBackend) TouchUpApplyStrokes(req TouchUpStrokeRequest) (*ProcessResult, error) {
 	s.lastReqID = req.RequestID
+	s.touchupActive = true
 	return &ProcessResult{Message: "running"}, nil
 }
 
-func (s *touchupHistoryStubBackend) CancelTouchup() {
+func (s *touchupHistoryStubBackend) CancelTouchup() bool {
 	s.cancelCalls++
+	was := s.touchupActive
+	s.touchupActive = false
+	return was
 }
 
 func (s *touchupHistoryStubBackend) Undo() (*ProcessResult, error) {
@@ -3146,6 +3151,76 @@ func TestInvalidateDiscShiftLiveResetsWarmWant(t *testing.T) {
 	ui.setPreview("/preview/b.jpg")
 	if ui.discShiftWarmWant != (discShiftWarmWant{}) {
 		t.Fatalf("setPreview did not reset warm want on new preview: %+v", ui.discShiftWarmWant)
+	}
+}
+
+func TestDropAndCloseBlockedWhileSavingOrOpeningSaveDialog(t *testing.T) {
+	gate := make(chan struct{})
+	sb := &saveLifecycleStubBackend{
+		stubBackend:    newStubBackend(),
+		saveDialogPath: filepath.Join(t.TempDir(), "out.png"),
+		saveDialogGate: gate,
+	}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+	defer func() {
+		close(gate)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			ui.drainUIQueue()
+			if !ui.openingSaveDialog && !ui.savingImage {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+
+	ui.imageLoaded = true
+	ui.mode = "normal"
+	ui.canRecrop = true
+	ui.unsavedChanges = true
+
+	ui.handleSaveImage(nil)
+	if !ui.openingSaveDialog {
+		t.Fatal("expected openingSaveDialog=true")
+	}
+
+	// File drop, Ctrl+O, Ctrl+V, and Ctrl+W close must all be ignored while save dialog is open.
+	scan := writeTestScanPNG(t, "dropped_while_saving.png", 120, 90)
+	ui.handleDroppedFiles([]string{scan})
+	ui.drainUIQueue()
+	if !ui.openingSaveDialog {
+		t.Fatal("dropped file cleared openingSaveDialog while save picker was open")
+	}
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("O"), Modifiers: key.ModShortcut, State: key.Press})
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("V"), Modifiers: key.ModShortcut, State: key.Press})
+	ui.handleCloseRequest()
+	if ui.confirmDialog != nil || ui.allowClose {
+		t.Fatalf("close allowed while saving/opening save dialog: dialog=%v allowClose=%v", ui.confirmDialog, ui.allowClose)
+	}
+}
+
+func TestCtrlZAfterTouchupCommittedBeforeQueueDrainUndoesStroke(t *testing.T) {
+	tb := &touchupHistoryStubBackend{stubBackend: newStubBackend()}
+	ui := NewEditorUI(tb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "ctrlz_committed_touchup.png", 240, 180)
+	ui.SwitchMode("normal")
+	ui.LoadFile(scan)
+	ui.ApplyNormalCrop(20, 20, 140, 120)
+
+	// Simulate commitTouchup() having completed on backend (CancelTouchup returns false)
+	// before onTouchupDone drained on UI thread.
+	ui.touchupPending = true
+	tb.touchupActive = false
+
+	undoBefore := tb.undoCalls
+	ui.Undo()
+	if tb.undoCalls != undoBefore+1 || ui.touchupPending {
+		t.Fatalf("Ctrl+Z after already-committed touch-up did not undo cleanly: undoDelta=%d pending=%v",
+			tb.undoCalls-undoBefore, ui.touchupPending)
 	}
 }
 

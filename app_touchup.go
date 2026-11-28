@@ -365,18 +365,16 @@ func (a *App) buildMask(maskB64 string) (*image.Alpha, error) {
 	return newMask, nil
 }
 
-// CancelTouchup is the Wails-bound counterpart of cancelTouchup. The frontend
-// calls this before issuing any reset/load IPC call so the cancellation signal
-// is processed by Wails as a separate, near-instantaneous call that arrives
-// before the queue drains into the (now-cancelled) TouchUpApply.
-func (a *App) CancelTouchup() {
+// CancelTouchup cancels any active touch-up fill and reports whether one was active.
+func (a *App) CancelTouchup() bool {
 	started := time.Now()
 	a.touchupMu.Lock()
 	hasCancel := a.touchupCancel != nil
 	a.touchupMu.Unlock()
 	a.logf("CancelTouchup: called, hasCancel=%v", hasCancel)
-	a.cancelTouchup()
+	cancelled := a.cancelTouchup()
 	a.logf("CancelTouchup: done in %s", time.Since(started))
+	return cancelled
 }
 
 // cancelTouchup cancels any in-flight TouchUpApply operation. Safe to call
@@ -594,8 +592,8 @@ func (a *App) startTouchup(requestID uint64, srcImg *image.NRGBA, mask *image.Al
 	a.touchupGen++
 	generation := a.touchupGen
 	a.touchupCancel = cancel
-	a.touchupMu.Unlock()
 	backend := a.touchupBackend
+	a.touchupMu.Unlock()
 
 	go func() {
 		outcome := "cancelled"

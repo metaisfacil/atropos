@@ -562,14 +562,13 @@ func buildPostSaveCommandArgs(commandLine, savedPath string) (exe string, args [
 	if len(tokens) == 0 {
 		return "", nil, false
 	}
+	replacer := strings.NewReplacer("{path}", savedPath, "%s", savedPath)
 	replaced := false
 	replace := func(s string) string {
 		if strings.Contains(s, "{path}") || strings.Contains(s, "%s") {
 			replaced = true
 		}
-		s = strings.ReplaceAll(s, "{path}", savedPath)
-		s = strings.ReplaceAll(s, "%s", savedPath)
-		return s
+		return replacer.Replace(s)
 	}
 	exe = replace(tokens[0])
 	args = make([]string, len(tokens)-1)
