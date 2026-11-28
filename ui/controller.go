@@ -1622,26 +1622,18 @@ func (e *EditorUI) syncBackendLines() {
 	if e.app == nil || !e.imageLoaded {
 		return
 	}
-	linesCopy := append([]lineI(nil), e.lines...)
+	reqs := make([]LineAddRequest, len(e.lines))
+	for i, ln := range e.lines {
+		reqs[i] = LineAddRequest{X1: ln.X1, Y1: ln.Y1, X2: ln.X2, Y2: ln.Y2}
+	}
 	gen := e.transitionGen
 	e.runBackend(func() {
-		if _, err := e.app.ClearLines(); err != nil {
+		if _, err := e.app.SetLines(reqs); err != nil {
 			e.postUI(func() {
 				if e.transitionGen == gen {
 					e.showError(err)
 				}
 			})
-			return
-		}
-		for _, ln := range linesCopy {
-			if _, err := e.app.AddLine(LineAddRequest{X1: ln.X1, Y1: ln.Y1, X2: ln.X2, Y2: ln.Y2}); err != nil {
-				e.postUI(func() {
-					if e.transitionGen == gen {
-						e.showError(err)
-					}
-				})
-				return
-			}
 		}
 	})
 }

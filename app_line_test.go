@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"image"
 	"image/color"
 	"strings"
 	"testing"
@@ -305,5 +307,57 @@ func TestProcessLines_FailedFourthLinePopsBackToThree(t *testing.T) {
 	}
 	if len(a.lines) != 3 {
 		t.Fatalf("expected failed 4th line popped to 3 lines, got %d", len(a.lines))
+	}
+}
+
+func TestSetLinesPreservesPreWarpLevelsAndHistory(t *testing.T) {
+	a := newLoadedTestApp(120, 100)
+	if _, err := a.SetLevels(SetLevelsRequest{Black: 40, White: 200}); err != nil {
+		t.Fatal(err)
+	}
+	leveledPix := append([]byte(nil), a.currentImage.Pix...)
+
+	if _, err := a.AddLine(LineAddRequest{X1: 10, Y1: 10, X2: 90, Y2: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetLines([]LineAddRequest{{X1: 12, Y1: 15, X2: 95, Y2: 18}}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a.currentImage.Pix, leveledPix) || !a.currentImageAdjusted || a.levelsBaseImage == nil {
+		t.Fatal("SetLines reset pre-warp levels state")
+	}
+	if len(a.lines) != 1 || a.lines[0][0] != image.Pt(12, 15) || a.lines[0][1] != image.Pt(95, 18) {
+		t.Fatalf("SetLines stored unexpected lines: %+v", a.lines)
+	}
+}
+
+func TestSkipCropAndPreWarpUndoClearBackendLines(t *testing.T) {
+	a := newLoadedTestApp(120, 100)
+	if _, err := a.AddLine(LineAddRequest{X1: 10, Y1: 10, X2: 90, Y2: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddLine(LineAddRequest{X1: 10, Y1: 80, X2: 90, Y2: 80}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SkipCrop(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.lines) != 0 {
+		t.Fatalf("SkipCrop left %d stale backend lines", len(a.lines))
+	}
+
+	// Simulate pre-warp undo restoration returning to pre-warp with stale lines present.
+	a2 := newLoadedTestApp(120, 100)
+	if _, err := a2.AddLine(LineAddRequest{X1: 5, Y1: 5, X2: 50, Y2: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a2.AutoContrast(AutoContrastRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a2.Undo(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a2.lines) != 0 {
+		t.Fatalf("pre-warp Undo left %d stale backend lines", len(a2.lines))
 	}
 }

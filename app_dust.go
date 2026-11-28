@@ -57,6 +57,7 @@ func (a *App) DustRemoval(req DustRemovalRequest) (*ProcessResult, error) {
 	a.saveUndo()
 	if preWarp {
 		a.currentImage = processed
+		a.currentImageAdjusted = true
 	} else {
 		a.setWorkingImage(processed)
 	}

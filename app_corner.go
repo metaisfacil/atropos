@@ -931,6 +931,7 @@ func (a *App) SkipCrop() (*ProcessResult, error) {
 	a.warpedImage = raster.CloneNRGBA(a.currentImage)
 	a.cropSkipped = true
 	a.selectedCorners = nil
+	a.lines = nil
 
 	b := a.warpedImage.Bounds()
 	return &ProcessResult{

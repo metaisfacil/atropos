@@ -154,6 +154,7 @@ type Backend interface {
 	ResetDisc() (*ProcessResult, error)
 
 	AddLine(req LineAddRequest) (*ProcessResult, error)
+	SetLines(lines []LineAddRequest) (*ProcessResult, error)
 	ProcessLines() (*ProcessResult, error)
 	ClearLines() (*ProcessResult, error)
 	NormalCrop(req NormalCropRequest) (*ProcessResult, error)

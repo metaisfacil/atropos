@@ -171,6 +171,7 @@ func (s *stubBackend) SetFeatherSize(FeatherSizeRequest) (*ProcessResult, error)
 func (s *stubBackend) SetDiscSettings(DiscSettings) (*ProcessResult, error)                 { return s.cleanResult(""), nil }
 func (s *stubBackend) ResetDisc() (*ProcessResult, error)                                   { return s.cleanResult("Reset"), nil }
 func (s *stubBackend) AddLine(LineAddRequest) (*ProcessResult, error)                       { return &ProcessResult{}, nil }
+func (s *stubBackend) SetLines([]LineAddRequest) (*ProcessResult, error)                    { return &ProcessResult{}, nil }
 func (s *stubBackend) ProcessLines() (*ProcessResult, error)                                { return s.cleanResult(""), nil }
 func (s *stubBackend) ClearLines() (*ProcessResult, error)                                  { return s.cleanResult("Reset"), nil }
 func (s *stubBackend) NormalCrop(NormalCropRequest) (*ProcessResult, error)                 { return s.cleanResult(""), nil }
@@ -3002,6 +3003,45 @@ func TestStackedModalBackdropClickDoesNotDismissUnderlyingModal(t *testing.T) {
 	router.Frame(gtx.Ops)
 	if ui.optionsOpen {
 		t.Fatal("Options modal was not dismissed on subsequent backdrop click")
+	}
+}
+
+type setLinesStubBackend struct {
+	*stubBackend
+	clearCalls int
+	setCalls   int
+	lastLines  []LineAddRequest
+}
+
+func (s *setLinesStubBackend) ClearLines() (*ProcessResult, error) {
+	s.clearCalls++
+	return s.stubBackend.ClearLines()
+}
+
+func (s *setLinesStubBackend) SetLines(lines []LineAddRequest) (*ProcessResult, error) {
+	s.setCalls++
+	s.lastLines = append([]LineAddRequest(nil), lines...)
+	return &ProcessResult{}, nil
+}
+
+func TestSyncBackendLinesUsesSetLinesNotClearLines(t *testing.T) {
+	sb := &setLinesStubBackend{stubBackend: newStubBackend()}
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "sync_lines.png", 240, 180)
+	ui.SwitchMode("line")
+	ui.LoadFile(scan)
+
+	ui.lines = []lineI{{X1: 10, Y1: 10, X2: 100, Y2: 12}, {X1: 100, Y1: 12, X2: 105, Y2: 90}}
+	clearBefore := sb.clearCalls
+	ui.syncBackendLines()
+	if sb.clearCalls != clearBefore {
+		t.Fatalf("syncBackendLines called ClearLines %d times, want 0", sb.clearCalls-clearBefore)
+	}
+	if sb.setCalls != 1 || len(sb.lastLines) != 2 || sb.lastLines[0].X1 != 10 || sb.lastLines[1].Y2 != 90 {
+		t.Fatalf("unexpected SetLines call: count=%d lines=%+v", sb.setCalls, sb.lastLines)
 	}
 }
 

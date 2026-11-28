@@ -159,6 +159,7 @@ func (a *App) stepHistory(redo bool) (*ProcessResult, error) {
 		// returns currentImage again (pre-crop state).
 		a.currentImage = restored
 		a.warpedImage = nil
+		a.lines = nil
 		// Restore any in-progress corner selection that was captured at save time.
 		if len(entry.selectedCorners) > 0 {
 			sc := make([]image.Point, len(entry.selectedCorners))

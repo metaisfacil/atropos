@@ -41,6 +41,25 @@ func (a *App) AddLine(req LineAddRequest) (*ProcessResult, error) {
 	}, nil
 }
 
+// SetLines replaces the pending line endpoints (for example, after dragging a
+// line handle) without resetting pre-warp adjustments or history.
+func (a *App) SetLines(lines []LineAddRequest) (*ProcessResult, error) {
+	a.cancelTouchup()
+	a.redoStack = nil
+	a.logf("SetLines: count=%d", len(lines))
+	next := make([][]image.Point, 0, len(lines))
+	for _, ln := range lines {
+		next = append(next, []image.Point{
+			{X: ln.X1, Y: ln.Y1},
+			{X: ln.X2, Y: ln.Y2},
+		})
+	}
+	a.lines = next
+	return &ProcessResult{
+		Message: fmt.Sprintf("Lines: %d/4", len(a.lines)),
+	}, nil
+}
+
 // ProcessLines calculates corner intersections and applies perspective correction.
 func (a *App) ProcessLines() (*ProcessResult, error) {
 	a.cancelTouchup()
