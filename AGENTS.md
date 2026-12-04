@@ -15,7 +15,7 @@ This file is the agent-facing contract for the Atropos codebase. Read it first b
 - Any committing operation must preserve undo behavior and mode invariants.
 - Corner Calibration loads must remain isolated: never mutate the active image
   state or register calibration scans in the main `previewAssets` store.
-- Backend `App` interacts with windowing and native OS dialogs only through `AppHost` (`internal/appapi/types.go`, `app_host.go`, implemented by `gioHost` in `ui/host.go`); avoid coupling image-processing/backend files directly to UI libraries.
+- Backend `App` interacts with windowing and native OS dialogs only through `AppHost` (`internal/appapi/types.go`, `internal/app/host.go`, implemented by `gioHost` in `ui/host.go`); avoid coupling image-processing/backend files directly to UI libraries.
 
 ## Critical Image State
 
@@ -27,7 +27,7 @@ Understand the image fields before editing anything:
 - `levelsBaseImage` — snapshot for non-stacking levels edits
 - `descreenBaseImage` — snapshot for non-stacking descreen parameter changes
 - `descreenResultImage` — tracks the last descreen output pointer for session invalidation
-- `discBaseImage` — deterministic source for disc redraws; post-disc pixel edits install an edited copy here (`app_disc_edit.go`)
+- `discBaseImage` — deterministic source for disc redraws; post-disc pixel edits install an edited copy here (`internal/app/disc_edit.go`)
 - `discWorkingCrop` — cached subregion used by disc redraws
 - `discNoMaskPreview` — unmasked disc preview used during live drag feedback
 - `undoStack` / `redoStack` - shared tiled history, capped at 100 total steps and 1024 MiB
@@ -65,7 +65,7 @@ Mode switching must:
 ### Mode Switching
 
 10. Calling `e.mode = m` after async operations instead of synchronously at the top of `handleModeSwitch` causes mode buttons to lag behind all other visual changes.
-11. Disc translation must honor current disc rotation in both live preview and backend commit (use `computeDiscShift` in `ui/canvas_input.go` and keep `discRotation` in sync). `DiscShiftPreview` (`app_disc.go`) mirrors the `redrawDisc` pipeline for the live Ctrl+drag layer (`ui/disc_shift_live.go`); change both together or the preview will visibly jump on release.
+11. Disc translation must honor current disc rotation in both live preview and backend commit (use `computeDiscShift` in `ui/canvas_input.go` and keep `discRotation` in sync). `DiscShiftPreview` (`internal/app/disc.go`) mirrors the `redrawDisc` pipeline for the live Ctrl+drag layer (`ui/disc_shift_live.go`); change both together or the preview will visibly jump on release.
 
 ### UI Layout, Viewport & Shortcuts
 
@@ -82,7 +82,7 @@ Mode switching must:
 
 ### Touch-up & Image Fill
 
-18. Using IOPaint for warp out-of-bounds fill is wrong; PatchMatch is used for `applyWarpFill`. Both PatchMatch call sites go through the `patchMatchFill` variable in `app_touchup.go`; do not call `patchmatch.Fill` directly from app code.
+18. Using IOPaint for warp out-of-bounds fill is wrong; PatchMatch is used for `applyWarpFill`. Both PatchMatch call sites go through the `patchMatchFill` variable in `internal/app/touchup.go`; do not call `patchmatch.Fill` directly from app code.
 19. `iopaintFill` does NOT send the full source image to the IOPaint server. It crops to the bounding box of the mask (+ 128 px margin), sends that crop as JPEG, then composites only the masked pixels from the response back onto a full clone of the source. The function always returns a full-size `*image.NRGBA`. Do not assume the returned image reflects IOPaint's view of the whole image.
 20. Any operation that invalidates an active descreen session should propagate `DescreenReset` so frontend descreen UI state does not drift.
 
@@ -93,11 +93,13 @@ Mode switching must:
 
 ## Native UI Layout (`ui/`)
 
-`main.go` owns the Gio window event loop and delegates frame rendering and state transitions to `EditorUI` (`ui/controller.go`). All UI code lives in `package ui` under `ui/`, decoupled from `package main` via `internal/appapi` and the `ui.Backend` interface (`ui/backend.go`).
+`main.go` owns the Gio window event loop and delegates frame rendering and state transitions to `EditorUI` (`ui/controller.go`). All UI code lives in `package ui` under `ui/`, decoupled from the backend (`package app` in `internal/app/`) via `internal/appapi` and the `ui.Backend` interface (`ui/backend.go`).
+
+The root `package main` stays thin: `main.go` (CLI flags, the `-X main.AppVersion` ldflags target, `app.NewApp()` + `Configure(app.Options{...})` with the version forwarded via `app.Options.Version`, window startup) and `assets_embed.go` (`go:embed build/appicon.png`). Do not add backend logic to the root; put it in `internal/app/` or a focused `internal/` package.
 
 Key files:
-- `internal/appapi/types.go`, `app_api_aliases.go`, `ui/backend.go` — UI-free shared request/result DTOs, `AppHost` contract, and `ui.Backend` interface
-- `app_host.go`, `ui/host.go` — `AppHost` wrapper helpers and `gioHost` (`zenity` + Gio window) implementation
+- `internal/appapi/types.go`, `internal/app/api_aliases.go`, `ui/backend.go` — UI-free shared request/result DTOs, `AppHost` contract, and `ui.Backend` interface
+- `internal/app/host.go`, `ui/host.go` — `AppHost` wrapper helpers and `gioHost` (`zenity` + Gio window) implementation
 - `ui/platform_windows.go`, `ui/platform_other.go` — OS window icon, `WM_DROPFILES` drag-and-drop, external URL launch, spatial keyboard layout map
 - `ui/theme.go`, `ui/widgets.go` — color palette, theme, buttons, commit-on-release sliders, delayed tooltips (1 s hover), dropdowns, inputs, animated accordions
 - `ui/viewport.go` — GPU image viewport renderer, LRU `paint.ImageOp` cache, async region downsampler, scrollbars, live disc transform, vector guides
@@ -112,23 +114,23 @@ Key files:
 
 ## Where to Look
 
-- `app.go` — top-level backend state, startup, orchestration
-- `app_adjust.go` — crop, rotate, levels, auto-contrast, trim borders, undo, working image helpers
-- `app_mode.go` — clean preview behavior
-- `app_io.go`, `app_clipboard.go` — load, save, recrop, clipboard, file I/O
-- `app_corner.go` — corners, warp fill, perspective operations
-- `app_disc.go` — disc rendering
-- `app_disc_edit.go` — post-disc edits applied to the disc source (`discSourceMap`, edit region, rotated selections, output scale)
-- `app_normal.go` — normal rectangle crop
-- `app_line.go` — line mode / quadrilateral crop
-- `app_touchup.go`, `app_iopaint.go`, `internal/patchmatch/` — touch-up pipeline
-- `app_compositor.go`, `internal/compositor/` — stitching & overlay feature
-- `app_calibration.go` — isolated corner-calibration backend
+- `internal/app/app.go` — top-level backend state, startup, orchestration
+- `internal/app/adjust.go` — crop, rotate, levels, auto-contrast, trim borders, undo, working image helpers
+- `internal/app/mode.go` — clean preview behavior
+- `internal/app/io.go`, `internal/app/clipboard.go` — load, save, recrop, clipboard, file I/O
+- `internal/app/corner.go` — corners, warp fill, perspective operations
+- `internal/app/disc.go` — disc rendering
+- `internal/app/disc_edit.go` — post-disc edits applied to the disc source (`discSourceMap`, edit region, rotated selections, output scale)
+- `internal/app/normal.go` — normal rectangle crop
+- `internal/app/line.go` — line mode / quadrilateral crop
+- `internal/app/touchup.go`, `internal/app/iopaint.go`, `internal/patchmatch/` — touch-up pipeline
+- `internal/app/compositor.go`, `internal/compositor/` — stitching & overlay feature
+- `internal/app/calibration.go` — isolated corner-calibration backend
 - `internal/imageops/`, `internal/raster/` — state-free image transforms, conversion, resizing, and pixel SIMD kernels
 - `internal/cornerdetect/` — Shi-Tomasi and boundary-line corner detection plus scalar/SIMD kernels
 - `internal/descreen/` — production descreen pipeline, mixed-radix FFT core, and mask kernels
 - `internal/dust/` — software dust-removal engine
 - `internal/geometry/` — shared point, homography, and interpolation math
-- `internal/preview/`, `app_preview.go` — immutable preview storage plus in-process `ResolvePreviewImage` / `ResolveCalibrationImage`
+- `internal/preview/`, `internal/app/preview.go` — immutable preview storage plus in-process `ResolvePreviewImage` / `ResolveCalibrationImage`
 
 For precise invariants, field semantics, and operation ordering, read `ARCHITECTURE.md`.

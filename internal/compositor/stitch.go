@@ -5,7 +5,7 @@ package compositor
 //
 // Operates independently of the main app state: it accepts a slice of
 // *image.NRGBA images and returns a single stitched *image.NRGBA.
-// The caller (app_compositor.go) handles file I/O and Wails integration.
+// The caller (compositor.go) handles file I/O and Wails integration.
 //
 // Algorithm overview:
 //  1. Downsample each image to a working resolution for feature detection.

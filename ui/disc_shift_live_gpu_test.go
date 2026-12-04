@@ -15,7 +15,7 @@ import (
 )
 
 // referenceDiscShiftPixel is the CPU model of the live preview (and, via
-// TestDiscShiftPreviewMatchesCommittedShift in package main, of the committed
+// TestDiscShiftPreviewMatchesCommittedShift in internal/app, of the committed
 // ShiftDisc render) at result-image point (px, py).
 func referenceDiscShiftPixel(src *image.NRGBA, g DiscShiftPreview, dx, dy int, angle, px, py float64) [3]float64 {
 	mask := imageops.NewCircularMask(g.Radius, g.FeatherSize, g.CutoutRadius)

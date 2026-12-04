@@ -5,11 +5,20 @@ import (
 	"os"
 	"strings"
 
+	"atropos/internal/app"
 	"atropos/ui"
 
-	"gioui.org/app"
+	gioapp "gioui.org/app"
 	"gioui.org/unit"
 )
+
+// AppVersion is injected at build time via -ldflags:
+//
+//	go build -ldflags "-X main.AppVersion=20260316-a1b2c3" .
+//
+// Falls back to "dev" for local `go run` sessions where no ldflags are passed.
+// It is forwarded to the backend through app.Options.Version.
+var AppVersion = "dev"
 
 func parseCLIArgs(args []string) (debug bool, launchMode, launchFile, postSave string, postSaveExit bool) {
 	if os.Getenv("ATROPOS_DEBUG") == "1" || strings.EqualFold(os.Getenv("ATROPOS_DEBUG"), "true") {
@@ -64,19 +73,22 @@ func main() {
 		logger.Printf("DPI awareness: %s", dpiMode)
 	}
 
-	application := NewApp()
-	application.logger = logger
-	application.launchFilePath = launchFile
-	application.launchMode = launchMode
-	application.postSaveCmd = postSave
-	application.postSaveExit = postSaveExit
+	application := app.NewApp()
+	application.Configure(app.Options{
+		Logger:       logger,
+		Version:      AppVersion,
+		LaunchFile:   launchFile,
+		LaunchMode:   launchMode,
+		PostSaveCmd:  postSave,
+		PostSaveExit: postSaveExit,
+	})
 
 	go func() {
-		win := new(app.Window)
+		win := new(gioapp.Window)
 		win.Option(
-			app.Title(AppBaseTitle()),
-			app.Size(unit.Dp(1200), unit.Dp(900)),
-			app.MinSize(unit.Dp(1080), unit.Dp(820)),
+			gioapp.Title("Atropos " + AppVersion),
+			gioapp.Size(unit.Dp(1200), unit.Dp(900)),
+			gioapp.MinSize(unit.Dp(1080), unit.Dp(820)),
 		)
 		editor := ui.NewEditorUI(application, win, ui.Config{
 			AppVersion: AppVersion,
@@ -89,5 +101,5 @@ func main() {
 		os.Exit(0)
 	}()
 
-	app.Main()
+	gioapp.Main()
 }

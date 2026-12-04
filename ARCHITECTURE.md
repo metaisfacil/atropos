@@ -69,12 +69,12 @@ This document contains the detailed system model, data flow, and operation order
 
 ## UI File Map
 
-`main.go` owns the Gio window event loop and delegates frame rendering and event dispatching to `EditorUI` (`ui/controller.go`). All UI code lives in `package ui` under `ui/`, communicating with the `package main` backend through `ui.Backend` (`ui/backend.go`) and shared UI-free DTOs/contracts in `internal/appapi/types.go`.
+`main.go` owns the Gio window event loop and delegates frame rendering and event dispatching to `EditorUI` (`ui/controller.go`). All UI code lives in `package ui` under `ui/`, communicating with the backend `App` (`package app` in `internal/app/`) through `ui.Backend` (`ui/backend.go`) and shared UI-free DTOs/contracts in `internal/appapi/types.go`. The root `package main` is a thin composition layer: `main.go` declares the `-ldflags "-X main.AppVersion=..."` target, parses CLI flags, builds the backend with `app.NewApp()` + `Configure(app.Options{...})` (forwarding the version via `app.Options.Version`), and starts the window; `assets_embed.go` embeds `build/appicon.png`.
 
 | File | Responsibility |
 |------|----------------|
-| `internal/appapi/types.go`, `app_api_aliases.go`, `ui/backend.go` | Shared UI-free request/result DTOs, `AppHost` interface, `Package main` type aliases, and the `ui.Backend` interface implemented by `*App`. |
-| `app_host.go`, `ui/host.go` | `AppHost` helper methods and `gioHost` implementation bridging native `zenity` open/save/color dialogs, external URLs, window titles, and async touch-up notifications. |
+| `internal/appapi/types.go`, `internal/app/api_aliases.go`, `ui/backend.go` | Shared UI-free request/result DTOs, `AppHost` interface, `package app` type aliases, and the `ui.Backend` interface implemented by `*App`. |
+| `internal/app/host.go`, `ui/host.go` | `AppHost` helper methods and `gioHost` implementation bridging native `zenity` open/save/color dialogs, external URLs, window titles, and async touch-up notifications. |
 | `ui/platform_windows.go`, `ui/platform_other.go` | OS window hooks (`WM_DROPFILES` drag-and-drop, window icon from `appIconPNG`), external URL open, and OS spatial keyboard layout queries (`W/A/S/D/Q/E` localized labels with QWERTY fallback). |
 | `ui/theme.go`, `ui/widgets.go` | Palette constants matching Atropos dark theme, `material.Theme` setup, buttons, commit-on-release sliders, delayed hover tooltips (1 s delay), dropdowns, inputs, and animated accordions. |
 | `ui/controller.go` | `EditorUI` state machine: sequential `backendJobs` worker, UI queue (`uiQueue`), mode switches, load/save/recrop/close handlers, corner/disc/line/normal/touchup orchestration, `detectGen` / `transitionGen` guards, and `layoutRoot`. |
@@ -115,7 +115,7 @@ originalImage  ── immutable after LoadImage; never modified
                                                    SaveImage ◄────────────
 ```
 
-### Fields (defined in `app.go` App struct)
+### Fields (defined in `internal/app/app.go` App struct)
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -133,7 +133,7 @@ originalImage  ── immutable after LoadImage; never modified
 | `discCutoutPercent` | `int` | Diameter of the centre cutout as a percentage of the disc diameter (1–50). Cutout radius = `discRadius * discCutoutPercent / 100`. Default: `11`. |
 | `undoStack` | `[]undoEntry` | Undo stack sharing a 100-step / 1024 MiB budget with `redoStack`. Each entry stores image pixels plus optional rotation metadata (`rotationAngle`), pre-warp flag (`preWarp`), and optional in-progress corner picks (`selectedCorners`) for undoing back into corner-selection phase. |
 
-### `workingImage()` (in `app_adjust.go`)
+### `workingImage()` (in `internal/app/adjust.go`)
 
 ```go
 func (a *App) workingImage() *image.NRGBA {
@@ -146,17 +146,17 @@ func (a *App) workingImage() *image.NRGBA {
 
 **Every read operation uses this.** Never read `currentImage` or `warpedImage` directly unless you specifically need one of them.
 
-### `setWorkingImage(img)` (in `app_adjust.go`)
+### `setWorkingImage(img)` (in `internal/app/adjust.go`)
 
 Always writes to `warpedImage`. This ensures `SaveImage` always has a result, even if the user runs levels/contrast before cropping.
 
-### `saveUndo()` (in `app_adjust.go`)
+### `saveUndo()` (in `internal/app/adjust.go`)
 
 1. Clear redo, then snapshot the working image into immutable 128x128 pixel tiles, sharing byte-identical tiles with the preceding snapshot. Live image buffers never alias history.
 2. Push an `undoEntry` with the tiled image, rotation and post-disc levels metadata, and `preWarp` (true when `warpedImage == nil`). Evict oldest entries until at most 100 steps and 1024 MiB remain, counting shared tiles once. Always keep the newest step even if that scan alone exceeds the budget.
 3. **Clears `levelsBaseImage`, `descreenBaseImage`, and `descreenResultImage`** so the next levels/descreen session snapshots fresh baselines.
 
-### `saveDiscRotationUndo()` (in `app_adjust.go`)
+### `saveDiscRotationUndo()` (in `internal/app/adjust.go`)
 
 Delegates to `saveUndo()`. All entries now snapshot `rotationAngle` and post-disc levels; `StraightEdgeRotate` retains this helper so existing call sites remain explicit. Both paths invalidate levels and descreen sessions.
 
@@ -199,7 +199,7 @@ Wails runtime
 
 ---
 
-## Image Loading (`app_io.go`)
+## Image Loading (`internal/app/io.go`)
 
 ```
 LoadImage(req)
@@ -261,7 +261,7 @@ setLoading(false)
 
 ---
 
-## Corner Mode (`app_corner.go`)
+## Corner Mode (`internal/app/corner.go`)
 
 ### Corner Detection
 
@@ -364,7 +364,7 @@ would only trigger a redundant low/full decode and redraw.
 
 `cropSkipped = true` disables all 1st-phase controls until Reset. `detectedCorners` is NOT cleared on mode switch (only on `LoadImage`).
 
-### RecropImage (`app_io.go`)
+### RecropImage (`internal/app/io.go`)
 
 ```
 RecropImage()
@@ -379,7 +379,7 @@ Promotes the current output image to a new source for a second crop pass. The fr
 
 ---
 
-## Line Mode (`app_line.go`)
+## Line Mode (`internal/app/line.go`)
 
 ```
 AddLine(req)
@@ -412,7 +412,7 @@ ClearLines()
 
 ---
 
-## Disc Mode (`app_disc.go` / `app_disc_edit.go` / `app_adjust.go`)
+## Disc Mode (`internal/app/disc.go` / `internal/app/disc_edit.go` / `internal/app/adjust.go`)
 
 Disc mode is the most stateful mode. Every re-render replays the full pipeline from `discBaseImage`.
 
@@ -459,7 +459,7 @@ redrawDisc()
 
 ### Post-disc edits
 
-While a disc is live (`discEditing()`), nothing writes `warpedImage` directly: the next redraw would discard it. Every post-disc operation either changes a redraw parameter or edits the source (`app_disc_edit.go`):
+While a disc is live (`discEditing()`), nothing writes `warpedImage` directly: the next redraw would discard it. Every post-disc operation either changes a redraw parameter or edits the source (`internal/app/disc_edit.go`):
 
 - **Source edits.** Dust removal, Descreen, Touch-up, and selection-scoped Levels/Auto contrast write an edited copy into `discBaseImage` (`installDiscSource`), then redraw. Shift, rotation, radius and feather therefore keep working afterwards, and edits move with the disc art.
   - Whole-image edits process `discEditRegion()`: the crop square plus one disc radius on every side. A later shift beyond that margin shows unedited source.
@@ -486,7 +486,7 @@ While a disc is live (`discEditing()`), nothing writes `warpedImage` directly: t
 
 During a disc `Ctrl+Drag` (shift) or `Shift+Drag` (rotate) the image content moves while the vignette (feather, cutout, background fill) stays put, so the release does not visibly change the viewport. The vignette is rotationally symmetric about the rotation pivot (the crop centre, which is the mask centre), so the same overlay serves both.
 
-- `DiscShiftPreview()` (`app_disc.go`) is read-only. It returns `discBaseImage` as a preview asset plus the exact geometry `redrawDisc` uses: the crop pivot in source and result space, the mask centre, rotation, radius/feather/cutout, post-disc levels, and the levels-adjusted background colour. **Any change to the `redrawDisc` pipeline (crop rect, rotation pivot, inset crop, mask, levels order, output scale) must be mirrored there.** It shares `discSourceMap` with the post-disc edits. `TestDiscShiftPreviewMatchesCommittedShift` enforces this. Its pivot, mask centre and size are in unscaled render pixels; the UI maps them to the stage per axis, which also covers an output scale. Post-disc edits live in `discBaseImage`, so the preview stays available after them.
+- `DiscShiftPreview()` (`internal/app/disc.go`) is read-only. It returns `discBaseImage` as a preview asset plus the exact geometry `redrawDisc` uses: the crop pivot in source and result space, the mask centre, rotation, radius/feather/cutout, post-disc levels, and the levels-adjusted background colour. **Any change to the `redrawDisc` pipeline (crop rect, rotation pivot, inset crop, mask, levels order, output scale) must be mirrored there.** It shares `discSourceMap` with the post-disc edits. `TestDiscShiftPreviewMatchesCommittedShift` enforces this. Its pivot, mask centre and size are in unscaled render pixels; the UI maps them to the stage per axis, which also covers an output scale. Post-disc edits live in `discBaseImage`, so the preview stays available after them.
 - `ui/disc_shift_live.go` builds a `discShiftLiveLayer`. It holds a content raster of the unmasked source, downsampled to stage scale and covering the disc plus the per-gesture shift bound (`discShiftMaxShift`, enforced through `computeDiscShift`'s `maxShift`). It also holds a vignette overlay rendered at screen resolution with `imageops.CircularMask`. The content is drawn through `Rotate(S − shift − SourcePivot, Rotation + angle) + Pivot`, and the overlay stays fixed. Pending changes are a `discLivePose` (centre shift plus extra angle). `limitGesture` bounds shifts by magnitude and then uses `covers` to stop any gesture where the visible part of the disc would need source pixels outside the raster. This only bites for large rotations while zoomed in, since the raster then covers just the visible area plus a margin.
 - Gio composites in linear light, but the committed mask blends in gamma space. Feather pixels are therefore tuned for the content under them at press time (`vignetteTranslucent`). On release they are replaced with opaque, exactly composited colours for the final shift, rendered off the UI thread (`refreshDiscShiftOverlay`). `TestDiscShiftLiveGPUMatchesReference` checks press, drag and release on the headless GPU.
 - The lifecycle lives in `ui/disc_shift_session.go`. One layer serves a whole chain of drags: the content raster doesn't depend on the disc centre, so each release adds its shift or rotation to `base` and queues a `ShiftDisc` / `RotateDisc`. Shifts and rotations can be mixed within one run of drags. A press while commits are still in flight continues on the same layer, limited so the total pose stays inside the raster (`limitGesture`). Shift-to-source mapping uses the rotation the screen shows, including rotations still in flight (`liveDiscRotation`).
@@ -511,7 +511,7 @@ ResetDisc()
 
 ---
 
-## Normal Mode (`app_normal.go`)
+## Normal Mode (`internal/app/normal.go`)
 
 Normal mode is the simplest mode: the user drags a rectangle on the image and clicks **Crop** to apply it.
 
@@ -559,7 +559,7 @@ ResetNormal()
 
 ---
 
-## Adjustments (`app_adjust.go`)
+## Adjustments (`internal/app/adjust.go`)
 
 The Adjustments header exposes a rectangular marquee after the crop phase is
 complete. Its rectangle stays in frontend image coordinates and is included as
@@ -692,7 +692,7 @@ disc geometry/parameters, and adjustment controls; syncing disc settings avoids
 triggering a redraw that would invalidate redo. Empty history and touch-up
 cancellation do not mark the document modified.
 
-### Dust Removal (`app_dust.go`, `internal/dust/`)
+### Dust Removal (`internal/app/dust.go`, `internal/dust/`)
 
 `DustRemoval({level, dpi})` is exposed in the Adjustments accordion after crop/skip.
 It reads `workingImage()`, applies a calibration profile, calls `saveUndo()`
@@ -716,7 +716,7 @@ to the working image.
 
 ---
 
-## Touch-Up (`app_touchup.go`, `app_iopaint.go`, `internal/patchmatch/`)
+## Touch-Up (`internal/app/touchup.go`, `internal/app/iopaint.go`, `internal/patchmatch/`)
 
 ### Availability
 
@@ -783,7 +783,7 @@ absent, invalid, cannot be chained from the active revision, or exceeds the
 ### PatchMatch (`internal/patchmatch/`; used via `patchMatchChunkedFill`)
 
 Both PatchMatch call sites (`patchMatchChunkedFillLogged` and `applyWarpFill`)
-invoke the solver through the `patchMatchFill` variable in `app_touchup.go`,
+invoke the solver through the `patchMatchFill` variable in `internal/app/touchup.go`,
 which defaults to `patchmatch.Fill`. The indirection exists so an untracked
 local file can substitute another engine at init time for side-by-side
 comparison; `patchMatchEngine` names the active engine in the touch-up logs.
@@ -972,7 +972,7 @@ contract, and a logged real-scan replay. Architecture-specific tests verify the
 AVX2 SSD kernel's equivalence to the scalar loop, its early exit, and the
 `pmOpaqueKernelArgs` assembly layout.
 
-### iopaintFill (`app_iopaint.go`)
+### iopaintFill (`internal/app/iopaint.go`)
 
 **Does not send the full image.** Crops to the bounding box of the mask plus a 128 px margin, encodes the crop as JPEG (fast; iopaint does not need lossless input), sends it with the cropped grayscale PNG mask to `{iopaintURL}/api/v1/inpaint`. On success, composites only the masked pixels from the response patch back onto a full clone of the source image and returns a full-size `*image.NRGBA`.
 
@@ -1006,7 +1006,7 @@ otherwise:
     setPreview, setRealImageDims
 ```
 
-### GetCleanPreview (`app_mode.go`)
+### GetCleanPreview (`internal/app/mode.go`)
 
 ```
 GetCleanPreview()
@@ -1033,7 +1033,7 @@ detection and its scalar/SIMD kernels; `geometry` owns shared math; `descreen`
 and `dust` own their respective processing engines. Architecture variants use
 the conventional `<feature>_<arch>.go` / `.s` suffixes within their package.
 
-### applyWarpFill (`app_corner.go`)
+### applyWarpFill (`internal/app/corner.go`)
 
 ```
 applyWarpFill(img, oobMask)
@@ -1091,7 +1091,7 @@ displayHeight = displayWidth / aspectRatio
 
 ---
 
-## Save (`app_io.go`)
+## Save (`internal/app/io.go`)
 
 ```
 SaveImage(req)
@@ -1111,9 +1111,9 @@ SaveImage(req)
 
 ---
 
-## Host Bridge (`app_host.go`, `ui/host.go`)
+## Host Bridge (`internal/app/host.go`, `ui/host.go`)
 
-`App` never imports a GUI toolkit directly in core backend files. Native OS dialogs, window title updates, quit notifications, external URL launches, and `touchup-done` notifications flow through the UI-free `AppHost` interface (`internal/appapi/types.go`, wrapped by `app_host.go`), implemented at runtime by `gioHost` (`ui/host.go`) via Gio and `github.com/ncruces/zenity`. In tests where `a.host` is nil, helpers fall back cleanly.
+`App` never imports a GUI toolkit directly in core backend files. Native OS dialogs, window title updates, quit notifications, external URL launches, and `touchup-done` notifications flow through the UI-free `AppHost` interface (`internal/appapi/types.go`, wrapped by `internal/app/host.go`), implemented at runtime by `gioHost` (`ui/host.go`) via Gio and `github.com/ncruces/zenity`. In tests where `a.host` is nil, helpers fall back cleanly.
 
 ---
 
@@ -1130,7 +1130,7 @@ SaveImage(req)
 
 ## Settings Storage
 
-Settings are persisted to `%AppData%\atropos\settings.json` (Windows) / `~/.config/atropos/settings.json` by the Go backend. All running instances share this file. Invalid values are sanitised to defaults by `sanitizeSettings` in `app_settings.go`.
+Settings are persisted to `%AppData%\atropos\settings.json` (Windows) / `~/.config/atropos/settings.json` by the Go backend. All running instances share this file. Invalid values are sanitised to defaults by `sanitizeSettings` in `internal/app/settings.go`.
 
 | Setting | JSON key | Go field | Valid values |
 |---------|----------|----------|--------------|
@@ -1155,7 +1155,7 @@ Settings are persisted to `%AppData%\atropos\settings.json` (Windows) / `~/.conf
 
 ---
 
-## Image Compositor (`internal/compositor/`, `app_compositor.go`)
+## Image Compositor (`internal/compositor/`, `internal/app/compositor.go`)
 
 A standalone planar image compositor with two independent modes. Segment stitching remains the default. Repeated-scan overlay aligns rotated views of the same object to the first scan. Painted regions take pixels from the selected later scan; the unpainted output remains from the first scan. `internal/compositor` has no dependency on app state.
 
@@ -1167,7 +1167,7 @@ A standalone planar image compositor with two independent modes. Segment stitchi
 | `compositorOverlay` | `*compositor.OverlaySession` | Aligned repeated-scan layers and editable mask strokes. The full-resolution result is rendered when loaded or saved. |
 | `compositorMu` | `sync.Mutex` | Protects `compositorResult`. |
 
-### UI-facing methods (`app_compositor.go`)
+### UI-facing methods (`internal/app/compositor.go`)
 
 - **`CompositorOpenFilesDialog()`** - multi-file picker returning selected paths
 - **`CompositorStitch(req)`** - decodes all images, reverses path order for `"rtl"`/`"btt"` orientations, runs `stitchImages`, caches result, returns preview + dimensions
@@ -1194,7 +1194,7 @@ Closing the compositor modal drops the modal without discarding backend alignmen
 
 ---
 
-## Corner Calibration (`app_calibration.go`)
+## Corner Calibration (`internal/app/calibration.go`)
 
 Corner Calibration is a standalone ground-truth annotation tool opened from the
 Debug tab in Options. A filesystem drop is routed to it while its modal is open, allowing
@@ -1216,7 +1216,7 @@ rejects missing, out-of-bounds, degenerate, reversed, and duplicate samples.
 No scan pixels or sidecar files are modified during annotation; disk is written
 only after the user chooses **Export JSON** and confirms a save path.
 
-`app_corner_groundtruth_test.go` contains opt-in evaluators for the general and
+`internal/app/corner_groundtruth_test.go` contains opt-in evaluators for the general and
 dark-background corpora. They run the production `DetectCorners` request used
 by the UI and score the nearest proposal to each labelled corner. Every fifth
 ordered sample is reserved as a stable holdout, so detector parameters can be

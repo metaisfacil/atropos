@@ -1,0 +1,627 @@
+package app
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"atropos/internal/raster"
+
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
+)
+
+// resetPipelineState clears all derived/processing state after a new image is
+// loaded. It does NOT touch originalImage, currentImage, imageLoaded, or
+// loadedFilePath — the caller is responsible for those.
+func (a *App) resetPipelineState() {
+	a.cancelTouchup()
+	a.CancelCornerDetect()
+	a.levelsSelection = adjustmentSelectionKey{}
+	a.descreenSelection = adjustmentSelectionKey{}
+	a.previewAssets.Reset()
+	a.currentImageAdjusted = false
+	a.warpedImage = nil
+	a.cropSkipped = false
+	a.levelsBaseImage = nil
+	a.descreenBaseImage = nil
+	a.descreenResultImage = nil
+	a.selectedCorners = nil
+	a.detectedCorners = nil
+	a.lines = nil
+	a.undoStack = nil
+	a.redoStack = nil
+	a.resetDiscFields()
+}
+
+// LoadImage loads an image from disk and returns its metadata.
+func (a *App) LoadImage(req LoadImageRequest) (*ImageInfo, error) {
+	if !a.loadMu.TryLock() {
+		const msg = "LoadImage: rejected, another load is already in progress"
+		a.logf(msg)
+		return nil, errors.New(msg)
+	}
+	defer a.loadMu.Unlock()
+	a.cancelTouchup()
+	a.CancelCornerDetect()
+
+	a.logf("LoadImage: filePath=%q", req.FilePath)
+
+	t0 := time.Now()
+	src, err := a.decodeImageFile(req.FilePath)
+	if err != nil {
+		msg := fmt.Sprintf("LoadImage: decode error: %v", err)
+		a.logf("%s", msg)
+		return nil, errors.New(msg)
+	}
+	a.logf("LoadImage: decode took %v", time.Since(t0))
+
+	t1 := time.Now()
+	nrgba := raster.ToNRGBA(src)
+	a.logf("LoadImage: toNRGBA took %v", time.Since(t1))
+
+	t2 := time.Now()
+	a.originalImage = nrgba                   // reuse — toNRGBA already made a fresh copy
+	a.currentImage = raster.CloneNRGBA(nrgba) // one clone instead of two
+	a.imageLoaded = true
+	a.loadedFilePath = req.FilePath
+	a.resetPipelineState()
+	a.logf("LoadImage: clone took %v", time.Since(t2))
+
+	t3 := time.Now()
+	preview, err := a.imagePreviewURL(a.currentImage)
+	if err != nil {
+		msg := fmt.Sprintf("LoadImage: preview registration error: %v", err)
+		a.logf("%s", msg)
+		return nil, errors.New(msg)
+	}
+	a.logf("LoadImage: preview registration took %v", time.Since(t3))
+
+	b := nrgba.Bounds()
+	a.logf("LoadImage: total %v, returning %dx%d, preview=%q", time.Since(t0), b.Dx(), b.Dy(), preview)
+
+	// Update window title with the filename
+	name := filepath.Base(req.FilePath)
+	a.setWindowTitle(a.baseTitle() + " — " + name)
+
+	format, dpiX, dpiY := extractFileMeta(req.FilePath)
+	a.imageFormat = format
+	a.imageDPIX = dpiX
+	a.imageDPIY = dpiY
+	return &ImageInfo{
+		Width:                 b.Dx(),
+		Height:                b.Dy(),
+		Preview:               preview,
+		Format:                format,
+		DPIX:                  dpiX,
+		DPIY:                  dpiY,
+		SuggestedCornerParams: suggestCornerParams(b.Dx(), b.Dy()),
+	}, nil
+}
+
+// decodeImageFile decodes an image file. For TIFF files it prefers ImageMagick
+// (which links the fast C libtiff library) and pipes BMP for minimal overhead.
+// Falls back to Go's standard decoders, then ImageMagick for exotic formats.
+func (a *App) decodeImageFile(path string) (image.Image, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+
+	// ── Fast path for TIFFs: use ImageMagick if available ──────────
+	if ext == ".tif" || ext == ".tiff" {
+		img, err := a.decodeViaMagick(path, "bmp3")
+		if err == nil {
+			return img, nil
+		}
+		a.logf("decodeImageFile: magick fast-path failed (%v), trying Go decoder", err)
+	}
+
+	// ── Standard Go decoders ───────────────────────────────────────
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	defer f.Close()
+
+	src, format, err := image.Decode(f)
+	if err == nil {
+		a.logf("decodeImageFile: standard decoder OK, format=%q bounds=%v", format, src.Bounds())
+		return src, nil
+	}
+
+	stdErr := err
+	a.logf("decodeImageFile: standard decoder failed (%v), trying ImageMagick fallback", stdErr)
+
+	// ── ImageMagick fallback for exotic formats ────────────────────
+	img, magickErr := a.decodeViaMagick(path, "bmp3")
+	if magickErr != nil {
+		return nil, fmt.Errorf("standard decode failed: %w; ImageMagick also failed: %v", stdErr, magickErr)
+	}
+	return img, nil
+}
+
+func (a *App) decodeImageData(data []byte) (image.Image, string, error) {
+	src, format, err := image.Decode(bytes.NewReader(data))
+	if err == nil {
+		return src, format, nil
+	}
+
+	// Try ImageMagick fallback when the standard decoder fails.
+	tmp, tmpErr := os.CreateTemp("", "atropos-image-*")
+	if tmpErr != nil {
+		return nil, "", fmt.Errorf("standard decode failed: %w; failed to create temp file: %v", err, tmpErr)
+	}
+	defer os.Remove(tmp.Name())
+
+	if _, tmpErr = tmp.Write(data); tmpErr != nil {
+		tmp.Close()
+		return nil, "", fmt.Errorf("failed to write temp image file for decode: %v", tmpErr)
+	}
+	tmp.Close()
+
+	img, magickErr := a.decodeViaMagick(tmp.Name(), "bmp3")
+	if magickErr != nil {
+		return nil, "", fmt.Errorf("standard decode failed: %w; ImageMagick also failed: %v", err, magickErr)
+	}
+	return img, "BMP", nil
+}
+
+// decodeViaMagick shells out to ImageMagick to decode an image file.
+// outFmt should be a fast-to-decode format like "bmp3" (raw pixels, tiny header).
+func (a *App) decodeViaMagick(path, outFmt string) (image.Image, error) {
+	// Try "magick" first (ImageMagick 7+), then fall back to "convert" (IM 6 / Linux distros)
+	magickPath, lookErr := exec.LookPath("magick")
+	if lookErr != nil {
+		magickPath, lookErr = exec.LookPath("convert")
+		if lookErr != nil {
+			return nil, fmt.Errorf("ImageMagick not found")
+		}
+	}
+
+	var cmd *exec.Cmd
+	if strings.HasSuffix(magickPath, "magick") || strings.HasSuffix(magickPath, "magick.exe") {
+		cmd = exec.Command(magickPath, "convert", path, outFmt+":-")
+	} else {
+		// "convert" is the binary itself — no sub-command needed
+		cmd = exec.Command(magickPath, path, outFmt+":-")
+	}
+	hideCommandWindow(cmd)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if runErr := cmd.Run(); runErr != nil {
+		msg := fmt.Sprintf("decodeViaMagick: magick failed: %v stderr=%s", runErr, stderr.String())
+		a.logf("%s", msg)
+		return nil, errors.New(msg)
+	}
+
+	a.logf("decodeViaMagick: magick produced %d bytes of %s", stdout.Len(), outFmt)
+	img, decErr := bmp.Decode(bytes.NewReader(stdout.Bytes()))
+	if decErr != nil {
+		msg := fmt.Sprintf("decodeViaMagick: bmp decode failed: %v", decErr)
+		a.logf("%s", msg)
+		return nil, errors.New(msg)
+	}
+
+	a.logf("decodeViaMagick: OK, bounds=%v", img.Bounds())
+	return img, nil
+}
+
+// SaveImage writes the processed image to disk.
+func (a *App) SaveImage(req SaveRequest) (*ProcessResult, error) {
+	a.logf("SaveImage: outputPath=%q", req.OutputPath)
+	a.touchupMu.Lock()
+	img := a.warpedImage
+	a.touchupMu.Unlock()
+	if img == nil {
+		const msg = "SaveImage: no image to save"
+		a.logf(msg)
+		return nil, errors.New(msg)
+	}
+
+	f, err := os.Create(req.OutputPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create %s: %w", req.OutputPath, err)
+	}
+	defer f.Close()
+
+	ext := strings.ToLower(filepath.Ext(req.OutputPath))
+	switch ext {
+	case ".jpg", ".jpeg":
+		err = jpeg.Encode(f, img, &jpeg.Options{Quality: 95})
+	case ".bmp":
+		err = bmp.Encode(f, img)
+	case ".tiff", ".tif":
+		err = tiff.Encode(f, img, nil)
+	default:
+		bw := bufio.NewWriterSize(f, 1<<20) // 1 MiB write buffer
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err = enc.Encode(bw, img); err == nil {
+			err = bw.Flush()
+		}
+	}
+	if err != nil {
+		msg := fmt.Sprintf("SaveImage: encode error: %v", err)
+		a.logf("%s", msg)
+		return nil, errors.New(msg)
+	}
+
+	a.logf("SaveImage: saved successfully to %s", req.OutputPath)
+	return &ProcessResult{
+		Message: fmt.Sprintf("Saved to %s", req.OutputPath),
+	}, nil
+}
+
+// LoadImageBytes loads an image directly from raw bytes (for example, a browser URL drop).
+func (a *App) LoadImageBytes(req LoadImageBytesRequest) (*ImageInfo, error) {
+	if !a.loadMu.TryLock() {
+		const msg = "LoadImageBytes: rejected, another load is already in progress"
+		a.logf(msg)
+		return nil, errors.New(msg)
+	}
+	defer a.loadMu.Unlock()
+	a.cancelTouchup()
+	a.CancelCornerDetect()
+
+	a.logf("LoadImageBytes: name=%q size=%d", req.Name, len(req.Data))
+
+	t0 := time.Now()
+	src, format, err := a.decodeImageData(req.Data)
+	if err != nil {
+		msg := fmt.Sprintf("LoadImageBytes: decode error: %v", err)
+		a.logf("%s", msg)
+		return nil, errors.New(msg)
+	}
+	a.logf("LoadImageBytes: decode took %v", time.Since(t0))
+
+	t1 := time.Now()
+	nrgba := raster.ToNRGBA(src)
+	a.logf("LoadImageBytes: toNRGBA took %v", time.Since(t1))
+
+	t2 := time.Now()
+	a.originalImage = nrgba
+	a.currentImage = raster.CloneNRGBA(nrgba)
+	a.imageLoaded = true
+	a.loadedFilePath = ""
+	a.resetPipelineState()
+	a.logf("LoadImageBytes: clone took %v", time.Since(t2))
+
+	t3 := time.Now()
+	preview, err := a.imagePreviewURL(a.currentImage)
+	if err != nil {
+		msg := fmt.Sprintf("LoadImageBytes: preview registration error: %v", err)
+		a.logf("%s", msg)
+		return nil, errors.New(msg)
+	}
+	a.logf("LoadImageBytes: preview registration took %v", time.Since(t3))
+
+	b := nrgba.Bounds()
+	a.logf("LoadImageBytes: total %v, returning %dx%d, preview=%q", time.Since(t0), b.Dx(), b.Dy(), preview)
+
+	a.setWindowTitle(a.baseTitle() + " — " + func() string {
+		if req.Name != "" {
+			return req.Name
+		}
+		return "[Clipboard Data]"
+	}())
+
+	upperFormat := strings.ToUpper(format)
+	a.imageFormat = upperFormat
+	a.imageDPIX = 0
+	a.imageDPIY = 0
+	return &ImageInfo{
+		Width:                 b.Dx(),
+		Height:                b.Dy(),
+		Preview:               preview,
+		Format:                upperFormat,
+		DPIX:                  0,
+		DPIY:                  0,
+		SuggestedCornerParams: suggestCornerParams(b.Dx(), b.Dy()),
+	}, nil
+}
+
+// RecropImage promotes the current warpedImage to be the new source image,
+// resetting all processing state so the user can apply a second crop mode on
+// the result of the first one without having to save and reload the file.
+func (a *App) RecropImage() (*ImageInfo, error) {
+	a.logf("RecropImage: called")
+	a.cancelTouchup()
+	a.CancelCornerDetect()
+	if a.warpedImage == nil {
+		return nil, fmt.Errorf("no processed image to re-crop from")
+	}
+
+	src := a.warpedImage
+	a.originalImage = src
+	a.currentImage = raster.CloneNRGBA(src)
+	a.resetPipelineState()
+
+	preview, err := a.imagePreviewURL(a.currentImage)
+	if err != nil {
+		return nil, err
+	}
+
+	b := a.currentImage.Bounds()
+	a.logf("RecropImage: new source is %dx%d", b.Dx(), b.Dy())
+	return &ImageInfo{
+		Width:                 b.Dx(),
+		Height:                b.Dy(),
+		Preview:               preview,
+		Format:                a.imageFormat,
+		DPIX:                  a.imageDPIX,
+		DPIY:                  a.imageDPIY,
+		SuggestedCornerParams: suggestCornerParams(b.Dx(), b.Dy()),
+	}, nil
+}
+
+// OpenSaveDialog shows a file picker for saving images.
+func (a *App) OpenSaveDialog() (string, error) {
+	a.logf("OpenSaveDialog: showing dialog")
+
+	defaultDir := ""
+	defaultName := "output.png"
+	if a.loadedFilePath != "" {
+		dir := filepath.Dir(a.loadedFilePath)
+		if _, statErr := os.Stat(dir); statErr == nil {
+			defaultDir = dir
+		}
+		base := filepath.Base(a.loadedFilePath)
+		if stem := strings.TrimSuffix(base, filepath.Ext(base)); stem != "" {
+			defaultName = stem + ".png"
+		}
+	}
+
+	path, err := a.saveFileDialog("Save Image", defaultDir, defaultName, []FileFilter{
+		{DisplayName: "PNG Files (*.png)", Patterns: []string{"*.png"}},
+		{DisplayName: "JPEG Files (*.jpg;*.jpeg)", Patterns: []string{"*.jpg", "*.jpeg"}},
+		{DisplayName: "BMP Files (*.bmp)", Patterns: []string{"*.bmp"}},
+		{DisplayName: "TIFF Files (*.tiff;*.tif)", Patterns: []string{"*.tiff", "*.tif"}},
+		{DisplayName: "All Files (*.*)", Patterns: []string{"*.*"}},
+	})
+	if err == nil && path != "" && filepath.Ext(path) == "" {
+		path += ".png"
+	}
+	a.logf("OpenSaveDialog: path=%q err=%v", path, err)
+	return path, err
+}
+
+// extractFileMeta returns the format name and DPI (X, Y) for the given file.
+// DPI values are 0 if unavailable or unknown.
+func extractFileMeta(path string) (format string, dpiX, dpiY float64) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".jpg", ".jpeg":
+		format = "JPEG"
+		dpiX, dpiY = extractJPEGDPI(path)
+	case ".png":
+		format = "PNG"
+		dpiX, dpiY = extractPNGDPI(path)
+	case ".tif", ".tiff":
+		format = "TIFF"
+	case ".bmp":
+		format = "BMP"
+		dpiX, dpiY = extractBMPDPI(path)
+	case ".gif":
+		format = "GIF"
+	case ".webp":
+		format = "WebP"
+	default:
+		format = strings.ToUpper(strings.TrimPrefix(ext, "."))
+	}
+	return
+}
+
+// extractJPEGDPI reads DPI from a JFIF APP0 header.
+func extractJPEGDPI(path string) (dpiX, dpiY float64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+
+	// Need 18 bytes: SOI(2) + APP0 marker(2) + length(2) + "JFIF\0"(5) + ver(2) + units(1) + density(4)
+	buf := make([]byte, 18)
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return 0, 0
+	}
+	if buf[0] != 0xFF || buf[1] != 0xD8 || buf[2] != 0xFF || buf[3] != 0xE0 {
+		return 0, 0
+	}
+	if string(buf[6:11]) != "JFIF\x00" {
+		return 0, 0
+	}
+	units := buf[13]
+	xDens := binary.BigEndian.Uint16(buf[14:16])
+	yDens := binary.BigEndian.Uint16(buf[16:18])
+	if xDens == 0 || yDens == 0 {
+		return 0, 0
+	}
+	switch units {
+	case 1: // dots per inch
+		return float64(xDens), float64(yDens)
+	case 2: // dots per cm → DPI
+		return math.Round(float64(xDens)*2.54*10) / 10, math.Round(float64(yDens)*2.54*10) / 10
+	}
+	return 0, 0
+}
+
+// extractPNGDPI reads DPI from a PNG pHYs chunk (searches first 20 chunks).
+func extractPNGDPI(path string) (dpiX, dpiY float64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+
+	sig := make([]byte, 8)
+	if _, err := io.ReadFull(f, sig); err != nil {
+		return 0, 0
+	}
+	if string(sig) != "\x89PNG\r\n\x1a\n" {
+		return 0, 0
+	}
+
+	for i := 0; i < 20; i++ {
+		var hdr [8]byte
+		if _, err := io.ReadFull(f, hdr[:]); err != nil {
+			return 0, 0
+		}
+		length := binary.BigEndian.Uint32(hdr[0:4])
+		chunkType := string(hdr[4:8])
+
+		if chunkType == "pHYs" && length >= 9 {
+			data := make([]byte, 9)
+			if _, err := io.ReadFull(f, data); err != nil {
+				return 0, 0
+			}
+			xPPU := binary.BigEndian.Uint32(data[0:4])
+			yPPU := binary.BigEndian.Uint32(data[4:8])
+			if data[8] == 1 && xPPU > 0 && yPPU > 0 {
+				// pixels per metre → DPI
+				return math.Round(float64(xPPU)*0.0254*10) / 10, math.Round(float64(yPPU)*0.0254*10) / 10
+			}
+			return 0, 0
+		}
+		if chunkType == "IDAT" || chunkType == "IEND" {
+			return 0, 0
+		}
+		// Skip chunk data + CRC (4 bytes)
+		if _, err := f.Seek(int64(length)+4, io.SeekCurrent); err != nil {
+			return 0, 0
+		}
+	}
+	return 0, 0
+}
+
+// extractBMPDPI reads DPI from a BMP BITMAPINFOHEADER (XPelsPerMeter / YPelsPerMeter).
+func extractBMPDPI(path string) (dpiX, dpiY float64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+
+	// File header (14 bytes) + first 32 bytes of DIB header covers through YPelsPerMeter
+	buf := make([]byte, 46)
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return 0, 0
+	}
+	if buf[0] != 'B' || buf[1] != 'M' {
+		return 0, 0
+	}
+	dibSize := binary.LittleEndian.Uint32(buf[14:18])
+	if dibSize < 40 {
+		return 0, 0
+	}
+	xPPM := int32(binary.LittleEndian.Uint32(buf[38:42]))
+	yPPM := int32(binary.LittleEndian.Uint32(buf[42:46]))
+	if xPPM <= 0 || yPPM <= 0 {
+		return 0, 0
+	}
+	return math.Round(float64(xPPM)*0.0254*10) / 10, math.Round(float64(yPPM)*0.0254*10) / 10
+}
+
+// RunPostSaveCommand executes a user-specified command after a successful save.
+// commandLine may contain {path} or %s as a placeholder for the saved file path;
+// if neither placeholder appears, savedPath is appended as a final argument.
+// The first token (respecting double-quoted strings) is the executable; the
+// remaining tokens are passed as individual arguments. The process is started
+// and detached — Atropos does not wait for it to finish.
+func (a *App) RunPostSaveCommand(commandLine, savedPath string) error {
+	exe, args, ok := buildPostSaveCommandArgs(commandLine, savedPath)
+	if !ok {
+		return nil
+	}
+	cmd := exec.Command(exe, args...)
+	hideCommandWindow(cmd)
+	a.logf("RunPostSaveCommand: exe=%q args=%v", exe, args)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("RunPostSaveCommand: failed to start %q: %w", exe, err)
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func buildPostSaveCommandArgs(commandLine, savedPath string) (exe string, args []string, ok bool) {
+	if strings.TrimSpace(commandLine) == "" {
+		return "", nil, false
+	}
+	tokens := tokenizeCommandLine(commandLine)
+	if len(tokens) == 0 {
+		return "", nil, false
+	}
+	replacer := strings.NewReplacer("{path}", savedPath, "%s", savedPath)
+	replaced := false
+	replace := func(s string) string {
+		if strings.Contains(s, "{path}") || strings.Contains(s, "%s") {
+			replaced = true
+		}
+		return replacer.Replace(s)
+	}
+	exe = replace(tokens[0])
+	args = make([]string, len(tokens)-1)
+	for i, t := range tokens[1:] {
+		args[i] = replace(t)
+	}
+	if !replaced && savedPath != "" {
+		args = append(args, savedPath)
+	}
+	return exe, args, true
+}
+
+// tokenizeCommandLine splits a command-line string into tokens, respecting
+// double-quoted sub-strings (which may contain spaces).
+func tokenizeCommandLine(s string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inQuote := false
+	for _, ch := range s {
+		switch {
+		case ch == '"':
+			inQuote = !inQuote
+		case (ch == ' ' || ch == '\t') && !inQuote:
+			if cur.Len() > 0 {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(ch)
+		}
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
+// OpenImageDialog shows a file picker for loading images.
+func (a *App) OpenImageDialog() (string, error) {
+	a.logf("OpenImageDialog: showing dialog")
+	defaultDir := ""
+	defaultName := ""
+	if a.loadedFilePath != "" {
+		dir := filepath.Dir(a.loadedFilePath)
+		if _, statErr := os.Stat(dir); statErr == nil {
+			defaultDir = dir
+		}
+		defaultName = filepath.Base(a.loadedFilePath)
+	}
+	path, err := a.openFileDialog("Open Image", defaultDir, defaultName, []FileFilter{
+		{DisplayName: "Image Files (*.png;*.jpg;*.jpeg;*.bmp;*.tiff;*.tif)", Patterns: []string{"*.png", "*.jpg", "*.jpeg", "*.bmp", "*.tiff", "*.tif", "*.gif", "*.webp"}},
+		{DisplayName: "All Files (*.*)", Patterns: []string{"*.*"}},
+	})
+	a.logf("OpenImageDialog: path=%q err=%v", path, err)
+	return path, err
+}
