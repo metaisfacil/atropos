@@ -179,20 +179,9 @@ func (a *App) ProcessLines() (*ProcessResult, error) {
 
 // ClearLines removes all drawn lines and restores the pre-line image.
 func (a *App) ClearLines() (*ProcessResult, error) {
-	a.cancelTouchup()
-	a.redoStack = nil
-	a.undoStack = nil
 	a.logf("ClearLines")
-	descreenReset := a.descreenResultImage != nil
-	a.levelsBaseImage = nil
-	a.levelsSelection = adjustmentSelectionKey{}
-	a.descreenBaseImage = nil
-	a.descreenResultImage = nil
-	a.descreenSelection = adjustmentSelectionKey{}
+	descreenReset := a.resetModeState()
 	a.lines = nil
-	a.warpedImage = nil
-	a.cropSkipped = false
-	a.restorePreWarpCurrentImage()
 
 	if a.currentImage == nil {
 		return &ProcessResult{Message: "Lines cleared"}, nil

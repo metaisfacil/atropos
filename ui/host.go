@@ -12,6 +12,8 @@ import (
 	"github.com/ncruces/zenity"
 )
 
+var _ AppHost = (*gioHost)(nil)
+
 type gioHost struct {
 	win           *app.Window
 	dispatch      func(func())

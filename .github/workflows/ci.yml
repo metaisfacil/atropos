@@ -26,6 +26,9 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
+      - name: Run architectural lints
+        run: go test ./internal/archlint -count=1 -v
+
       - name: Run Go tests
         run: go test ./... -count=1 -v
 

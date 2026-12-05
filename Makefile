@@ -1,4 +1,4 @@
-.PHONY: build dev clean test vet winres help ensure-prereqs debug
+.PHONY: build dev clean test vet lint winres help ensure-prereqs debug
 
 # ---------------------------------------------------------------------------
 # Platform detection
@@ -42,6 +42,7 @@ help:
 	@echo make debug      - Build debug binary (keeps console attached on Windows)
 	@echo make test       - Run Go tests
 	@echo make vet        - Run go vet
+	@echo make lint       - Run architectural invariant lints
 	@echo make winres     - Regenerate Windows icon/manifest resource (.syso)
 	@echo make clean      - Remove build artifacts
 	@echo.
@@ -93,6 +94,9 @@ test:
 
 vet:
 	go vet ./...
+
+lint:
+	go test ./internal/archlint -count=1 -v
 
 rsrc_windows_amd64.syso: build/windows/atropos.rc build/windows/atropos.manifest build/windows/icon.ico
 	windres -F pe-x86-64 -O coff -I build/windows -i build/windows/atropos.rc -o rsrc_windows_amd64.syso

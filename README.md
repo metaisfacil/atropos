@@ -137,10 +137,10 @@ make test
 ## CLI flags
 
 ```
-atropos [--debug] [--corners | --disc | --lines | --normal] [image_path] [--post-save "command"] [--post-save-exit]
+atropos [--debug] [--corners | --disc | --lines | --normal | --sam3] [image_path] [--post-save "command"] [--post-save-exit]
 ```
 
-`--corners`, `--disc`, `--lines`, and `--normal` set the initial mode. Passing an image path loads it on startup. `--debug` logs debug output to stderr.
+`--corners`, `--disc`, `--lines`, `--normal`, and `--sam3` set the initial mode. Passing an image path loads it on startup. `--debug` logs debug output to stderr.
 
 `--post-save "command"` instructs Atropos to launch the given command immediately after a successful save. The command string may include the placeholder `{path}` which will be replaced with the saved file path. The command is started detached — Atropos does not wait for it to finish. Example:
 

@@ -568,20 +568,9 @@ func (a *App) resetDiscFields() {
 
 // ResetDisc clears the disc selection and restores the pre-disc image.
 func (a *App) ResetDisc() (*ProcessResult, error) {
-	a.cancelTouchup()
-	a.redoStack = nil
-	a.undoStack = nil
 	a.logf("ResetDisc")
-	descreenReset := a.descreenResultImage != nil
-	a.levelsBaseImage = nil
-	a.levelsSelection = adjustmentSelectionKey{}
-	a.descreenBaseImage = nil
-	a.descreenResultImage = nil
-	a.descreenSelection = adjustmentSelectionKey{}
+	descreenReset := a.resetModeState()
 	a.resetDiscFields()
-	a.warpedImage = nil
-	a.cropSkipped = false
-	a.restorePreWarpCurrentImage()
 
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")

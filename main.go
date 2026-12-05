@@ -12,6 +12,8 @@ import (
 	"gioui.org/unit"
 )
 
+var _ ui.Backend = (*app.App)(nil)
+
 // AppVersion is injected at build time via -ldflags:
 //
 //	go build -ldflags "-X main.AppVersion=20260316-a1b2c3" .

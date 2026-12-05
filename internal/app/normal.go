@@ -96,19 +96,8 @@ func (a *App) NormalCrop(req NormalCropRequest) (*ProcessResult, error) {
 // ResetNormal clears warpedImage so that GetCleanPreview returns the original
 // currentImage — consistent with ResetCorners / ClearLines / ResetDisc.
 func (a *App) ResetNormal() (*ProcessResult, error) {
-	a.cancelTouchup()
-	a.redoStack = nil
-	a.undoStack = nil
 	a.logf("ResetNormal")
-	descreenReset := a.descreenResultImage != nil
-	a.levelsBaseImage = nil
-	a.levelsSelection = adjustmentSelectionKey{}
-	a.descreenBaseImage = nil
-	a.descreenResultImage = nil
-	a.descreenSelection = adjustmentSelectionKey{}
-	a.warpedImage = nil
-	a.cropSkipped = false
-	a.restorePreWarpCurrentImage()
+	descreenReset := a.resetModeState()
 	img := a.workingImage()
 	if img == nil {
 		return nil, fmt.Errorf("no image loaded")

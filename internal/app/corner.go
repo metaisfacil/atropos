@@ -879,23 +879,11 @@ func (a *App) UndoLastCorner() int {
 }
 
 // ResetCorners clears any in-progress corner selection. The detected corners
-// are preserved and returned so the frontend can restore its SVG overlay.
+// are preserved and returned so the frontend can restore its overlay.
 func (a *App) ResetCorners() (*ProcessResult, error) {
-	a.CancelCornerDetect()
-	a.cancelTouchup()
-	a.redoStack = nil
-	a.undoStack = nil
 	a.logf("ResetCorners")
-	descreenReset := a.descreenResultImage != nil
-	a.levelsBaseImage = nil
-	a.levelsSelection = adjustmentSelectionKey{}
-	a.descreenBaseImage = nil
-	a.descreenResultImage = nil
-	a.descreenSelection = adjustmentSelectionKey{}
+	descreenReset := a.resetModeState()
 	a.selectedCorners = nil
-	a.warpedImage = nil
-	a.cropSkipped = false
-	a.restorePreWarpCurrentImage()
 
 	preview, err := a.imagePreviewURL(a.currentImage)
 	if err != nil {
@@ -922,6 +910,7 @@ func (a *App) SkipCrop() (*ProcessResult, error) {
 	}
 	a.cancelTouchup()
 	a.CancelCornerDetect()
+	a.CancelSAM3()
 	descreenReset := a.descreenResultImage != nil
 	a.levelsBaseImage = nil
 	a.levelsSelection = adjustmentSelectionKey{}

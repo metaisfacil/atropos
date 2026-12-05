@@ -523,20 +523,8 @@ func (a *App) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
 // detection cache is kept (it is keyed by image pointer), so returning to the
 // uncropped scan can reuse it instantly.
 func (a *App) ResetSAM3() (*ProcessResult, error) {
-	a.cancelTouchup()
-	a.CancelSAM3()
-	a.redoStack = nil
-	a.undoStack = nil
 	a.logf("ResetSAM3")
-	descreenReset := a.descreenResultImage != nil
-	a.levelsBaseImage = nil
-	a.levelsSelection = adjustmentSelectionKey{}
-	a.descreenBaseImage = nil
-	a.descreenResultImage = nil
-	a.descreenSelection = adjustmentSelectionKey{}
-	a.warpedImage = nil
-	a.cropSkipped = false
-	a.restorePreWarpCurrentImage()
+	descreenReset := a.resetModeState()
 	img := a.workingImage()
 	if img == nil {
 		return nil, fmt.Errorf("no image loaded")
