@@ -819,3 +819,53 @@ func TestCommittingOpsPreserveUndoRedoRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// TestBakePostDiscLevelsPreservesAlphaAndClearsLevels verifies both
+// bakePostDiscLevelsIntoSource and discSelectionAutoContrast bake pending
+// post-disc levels via the shared helper, preserve bgColor.A, and reset
+// postDiscBlack/postDiscWhite to (0, 255).
+func TestBakePostDiscLevelsPreservesAlphaAndClearsLevels(t *testing.T) {
+	t.Run("bakePostDiscLevelsIntoSource", func(t *testing.T) {
+		a := newGradientLoadedApp(160, 160)
+		if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 80, CenterY: 80, Radius: 50}); err != nil {
+			t.Fatal(err)
+		}
+		a.bgColor = color.NRGBA{R: 120, G: 130, B: 140, A: 180}
+		if _, err := a.SetLevels(SetLevelsRequest{Black: 30, White: 210}); err != nil {
+			t.Fatal(err)
+		}
+		if a.postDiscBlack != 30 || a.postDiscWhite != 210 {
+			t.Fatalf("expected pending post-disc levels (30,210), got (%d,%d)", a.postDiscBlack, a.postDiscWhite)
+		}
+
+		a.bakePostDiscLevelsIntoSource()
+		if a.postDiscBlack != 0 || a.postDiscWhite != 255 {
+			t.Fatalf("post-disc levels not cleared after bake: (%d,%d)", a.postDiscBlack, a.postDiscWhite)
+		}
+		if a.bgColor.A != 180 {
+			t.Fatalf("bgColor.A = %d, want preserved alpha 180", a.bgColor.A)
+		}
+	})
+
+	t.Run("discSelectionAutoContrast", func(t *testing.T) {
+		a := newGradientLoadedApp(160, 160)
+		if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 80, CenterY: 80, Radius: 50}); err != nil {
+			t.Fatal(err)
+		}
+		a.bgColor = color.NRGBA{R: 100, G: 110, B: 120, A: 165}
+		if _, err := a.SetLevels(SetLevelsRequest{Black: 25, White: 220}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.AutoContrast(AutoContrastRequest{
+			Selection: &AdjustmentSelection{X1: 20, Y1: 20, X2: 80, Y2: 80},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if a.postDiscBlack != 0 || a.postDiscWhite != 255 {
+			t.Fatalf("discSelectionAutoContrast did not clear post-disc levels: (%d,%d)", a.postDiscBlack, a.postDiscWhite)
+		}
+		if a.bgColor.A != 165 {
+			t.Fatalf("discSelectionAutoContrast clobbered bgColor.A: got %d want 165", a.bgColor.A)
+		}
+	})
+}

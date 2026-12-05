@@ -8,6 +8,7 @@ import (
 
 	"atropos/internal/appapi"
 
+	"gioui.org/f32"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/layout"
@@ -304,5 +305,120 @@ func TestDiscShiftHonorsCurrentRotation(t *testing.T) {
 	mag := math.Hypot(float64(r45.dx), float64(r45.dy))
 	if math.Abs(mag-20) > 1.5 {
 		t.Fatalf("45° shift magnitude = %.2f (dx=%d dy=%d), want ~20", mag, r45.dx, r45.dy)
+	}
+}
+
+// TestHandleEditorKeyDownGuardsModalAndReleaseState verifies direct calls to
+// handleEditorKeyDown ignore key.Release events and every open modal state.
+func TestHandleEditorKeyDownGuardsModalAndReleaseState(t *testing.T) {
+	ui := newTestEditorUI(t)
+
+	// key.Release must never trigger shortcuts (even Ctrl+W before load).
+	ui.handleEditorKeyDown(key.Event{Name: "W", Modifiers: key.ModShortcut, State: key.Release})
+	if ui.allowClose {
+		t.Fatal("handleEditorKeyDown acted on key.Release")
+	}
+
+	modals := []struct {
+		name string
+		open func(*EditorUI)
+	}{
+		{"errorMessage", func(e *EditorUI) { e.errorMessage = "boom" }},
+		{"confirmDialog", func(e *EditorUI) { e.confirmDialog = &confirmDialogState{Title: "Confirm"} }},
+		{"aboutOpen", func(e *EditorUI) { e.aboutOpen = true }},
+		{"sam3PickerOpen", func(e *EditorUI) { e.sam3PickerOpen = true }},
+		{"resizeOpen", func(e *EditorUI) { e.resizeOpen = true }},
+		{"calibrationOpen", func(e *EditorUI) { e.calibrationOpen = true }},
+		{"compositorOpen", func(e *EditorUI) { e.compositorOpen = true }},
+		{"optionsOpen", func(e *EditorUI) { e.optionsOpen = true }},
+	}
+
+	for _, tc := range modals {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newTestEditorUI(t)
+			tc.open(u)
+			if !u.hasOpenModal() {
+				t.Fatalf("modal %s did not set hasOpenModal() == true", tc.name)
+			}
+			u.handleEditorKeyDown(key.Event{Name: "W", Modifiers: key.ModShortcut, State: key.Press})
+			if u.allowClose {
+				t.Fatalf("handleEditorKeyDown fired Ctrl+W while modal %s was open", tc.name)
+			}
+		})
+	}
+}
+
+// TestDrawCanvasGuidesTinyAndZoomedStageSafe verifies drawCanvasGuides and
+// layoutRoot run safely without panic on tiny (1x1, 2x2) and heavily zoomed +
+// panned viewports across all 5 crop modes with active overlay guides.
+func TestDrawCanvasGuidesTinyAndZoomedStageSafe(t *testing.T) {
+	ui := newTestEditorUI(t)
+	scan := writeTestScanPNG(t, "guides.png", 200, 150)
+	ui.loadFile(scan, false)
+
+	stageCases := []struct {
+		name   string
+		vpSize image.Point
+		zoom   float64
+		scroll f32.Point
+	}{
+		{"tiny-1x1", image.Pt(1, 1), 1.0, f32.Pt(0, 0)},
+		{"tiny-2x2", image.Pt(2, 2), 1.0, f32.Pt(0, 0)},
+		{"zoomed-panned", image.Pt(320, 240), 12.0, f32.Pt(900, 700)},
+	}
+
+	for _, mode := range appapi.AllModes() {
+		ui.handleModeSwitch(mode)
+		for _, sc := range stageCases {
+			t.Run(mode+"/"+sc.name, func(t *testing.T) {
+				vp := newViewportState()
+				vp.Zoom = sc.zoom
+				vp.ScrollX = float64(sc.scroll.X)
+				vp.ScrollY = float64(sc.scroll.Y)
+				info := vp.computeLayout(sc.vpSize.X, sc.vpSize.Y, image.Pt(200, 150), nil, 0)
+
+				var router input.Router
+				var ops op.Ops
+				gtx := layout.Context{
+					Ops:         &ops,
+					Source:      router.Source(),
+					Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+					Constraints: layout.Exact(sc.vpSize),
+					Now:         time.Now(),
+				}
+				dragStart := f32.Pt(1, 1)
+				dragEnd := f32.Pt(10, 10)
+				visual := viewportVisualState{
+					Mode:                      mode,
+					RealImageDims:             image.Pt(200, 150),
+					AdjustmentSelectionActive: true,
+					AdjustmentRect:            &rectI{X1: 10, Y1: 10, X2: 120, Y2: 100},
+					NormalRect:                &rectI{X1: 20, Y1: 15, X2: 150, Y2: 120},
+					Lines:                     []lineI{{X1: 5, Y1: 5, X2: 190, Y2: 140}},
+					DetectedCornerPts:         []image.Point{{10, 10}, {190, 10}, {190, 140}, {10, 140}},
+					SelectedCornerPts:         []image.Point{{10, 10}, {190, 10}},
+					ShowCornerSequence:        true,
+					UseStraightEdgeTool:       true,
+					Dragging:                  true,
+					DragStart:                 &dragStart,
+					DragCurrent:               &dragEnd,
+				}
+				drawCanvasGuides(gtx, ui.th, visual, info, vp, nil)
+
+				// Also run full layoutRoot at small and standard window sizes.
+				var rootOps op.Ops
+				rootGtx := layout.Context{
+					Ops:         &rootOps,
+					Source:      router.Source(),
+					Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+					Constraints: layout.Exact(image.Pt(max(sc.vpSize.X, 400), max(sc.vpSize.Y, 300))),
+					Now:         time.Now(),
+				}
+				ui.mainViewport.Zoom = sc.zoom
+				ui.mainViewport.ScrollX = float64(sc.scroll.X)
+				ui.mainViewport.ScrollY = float64(sc.scroll.Y)
+				ui.layoutRoot(rootGtx)
+			})
+		}
 	}
 }

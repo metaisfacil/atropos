@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"image"
-	"image/color"
 	"math"
 
 	"atropos/internal/descreen"
@@ -290,17 +289,24 @@ func (a *App) discDescreen(req DescreenRequest, selRect image.Rectangle, selKey 
 	return result, nil
 }
 
+func (a *App) bakePostDiscLevelsOn(base *image.NRGBA) *image.NRGBA {
+	if base == nil || (a.postDiscBlack == 0 && a.postDiscWhite == 255) {
+		return base
+	}
+	baked := imageops.ApplyLevels(base, a.postDiscBlack, a.postDiscWhite)
+	px := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	px.SetNRGBA(0, 0, a.bgColor)
+	a.bgColor = imageops.ApplyLevels(px, a.postDiscBlack, a.postDiscWhite).NRGBAAt(0, 0)
+	a.postDiscBlack = 0
+	a.postDiscWhite = 255
+	return baked
+}
+
 func (a *App) bakePostDiscLevelsIntoSource() {
 	if a.discBaseImage == nil || (a.postDiscBlack == 0 && a.postDiscWhite == 255) {
 		return
 	}
-	a.discBaseImage = imageops.ApplyLevels(a.discBaseImage, a.postDiscBlack, a.postDiscWhite)
-	px := image.NewNRGBA(image.Rect(0, 0, 1, 1))
-	px.SetNRGBA(0, 0, color.NRGBA{R: a.bgColor.R, G: a.bgColor.G, B: a.bgColor.B, A: 255})
-	bakedBg := imageops.ApplyLevels(px, a.postDiscBlack, a.postDiscWhite).NRGBAAt(0, 0)
-	a.bgColor = color.NRGBA{R: bakedBg.R, G: bakedBg.G, B: bakedBg.B, A: 255}
-	a.postDiscBlack = 0
-	a.postDiscWhite = 255
+	a.discBaseImage = a.bakePostDiscLevelsOn(a.discBaseImage)
 	a.refreshDiscWorkingCrop()
 }
 
@@ -338,15 +344,7 @@ func (a *App) discSelectionAutoContrast(selRect image.Rectangle, selKey adjustme
 		base = a.levelsBaseImage // don't stack on a partial slider drag
 	}
 	a.saveUndo()
-	if a.postDiscBlack != 0 || a.postDiscWhite != 255 {
-		base = imageops.ApplyLevels(base, a.postDiscBlack, a.postDiscWhite)
-		px := image.NewNRGBA(image.Rect(0, 0, 1, 1))
-		px.SetNRGBA(0, 0, color.NRGBA{R: a.bgColor.R, G: a.bgColor.G, B: a.bgColor.B, A: 255})
-		bakedBg := imageops.ApplyLevels(px, a.postDiscBlack, a.postDiscWhite).NRGBAAt(0, 0)
-		a.bgColor = color.NRGBA{R: bakedBg.R, G: bakedBg.G, B: bakedBg.B, A: 255}
-		a.postDiscBlack = 0
-		a.postDiscWhite = 255
-	}
+	base = a.bakePostDiscLevelsOn(base)
 	bp, wp := imageops.AutoContrastPoints(a.discSelectionPixels(base, selRect))
 	a.logf("AutoContrast (disc selection): blackPt=%d whitePt=%d", bp, wp)
 	edited := a.editDiscSource(base, &selRect, func(region *image.NRGBA) *image.NRGBA {

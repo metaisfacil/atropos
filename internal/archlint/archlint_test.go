@@ -70,6 +70,7 @@ func (e *EditorUI) layoutBad() { _ = paint.NewImageOp(nil); _, _ = jpeg.Decode(n
 func (e *EditorUI) layoutRoot() { e.processGlobalShortcuts(); e.layoutSidebar(); e.layoutModals(); e.anyEditorFocused = false }
 func (e *EditorUI) processGlobalShortcuts() { _ = key.Filter{Name: "A", Optional: key.ModCtrl} }
 func (e *EditorUI) handleModeSwitch(nextMode string) { e.runBackend(func() { e.mode = nextMode }) }
+func (e *EditorUI) handleEditorKeyDown(ke key.Event) { _ = ke }
 `)
 
 	vs, err := CheckAll(tmp)
@@ -95,6 +96,7 @@ func (e *EditorUI) handleModeSwitch(nextMode string) { e.runBackend(func() { e.m
 		"LayoutRootOrder",
 		"ShortcutFilterOptionalModifiers",
 		"ModeSwitchSyncModeUpdate",
+		"HandleEditorKeyDownGuardsEntry",
 	}
 	for _, rule := range expectedRules {
 		if !gotRules[rule] {

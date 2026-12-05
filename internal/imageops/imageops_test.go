@@ -733,3 +733,79 @@ func TestRotateQuarterTurnsAndRotate180(t *testing.T) {
 		}
 	}
 }
+
+// TestImageOpsNonZeroRectOriginSafety verifies every imageops pixel transform
+// handles strided sub-images with non-zero Rect.Min identically to tightly
+// packed zero-origin images (guarding against raw y*Stride or unshifted
+// coordinate bugs).
+func TestImageOpsNonZeroRectOriginSafety(t *testing.T) {
+	parent := image.NewNRGBA(image.Rect(0, 0, 64, 52))
+	for y := 0; y < 52; y++ {
+		for x := 0; x < 64; x++ {
+			parent.SetNRGBA(x, y, color.NRGBA{
+				R: uint8((x*7 + y*3 + 19) % 256),
+				G: uint8((x*5 + y*11 + 41) % 256),
+				B: uint8((x*13 + y*2 + 73) % 256),
+				A: uint8(100 + ((x + y) % 156)),
+			})
+		}
+	}
+	subRect := image.Rect(7, 9, 47, 39)
+	sub := parent.SubImage(subRect).(*image.NRGBA)
+	tight := raster.CropNRGBA(parent, subRect)
+
+	assertNRGBAMatch := func(name string, got, want *image.NRGBA) {
+		t.Helper()
+		gb, wb := got.Bounds(), want.Bounds()
+		if gb.Dx() != wb.Dx() || gb.Dy() != wb.Dy() {
+			t.Fatalf("%s: size %v != %v", name, gb.Size(), wb.Size())
+		}
+		for y := 0; y < wb.Dy(); y++ {
+			for x := 0; x < wb.Dx(); x++ {
+				gc := got.NRGBAAt(gb.Min.X+x, gb.Min.Y+y)
+				wc := want.NRGBAAt(wb.Min.X+x, wb.Min.Y+y)
+				if gc != wc {
+					t.Fatalf("%s: pixel (%d,%d) got %v want %v", name, x, y, gc, wc)
+				}
+			}
+		}
+	}
+
+	assertNRGBAMatch("CloneNRGBA", raster.CloneNRGBA(sub), tight)
+	assertNRGBAMatch("ApplyLevels", ApplyLevels(sub, 20, 220), ApplyLevels(tight, 20, 220))
+
+	subBp, subWp := AutoContrastPoints(sub)
+	tightBp, tightWp := AutoContrastPoints(tight)
+	if subBp != tightBp || subWp != tightWp {
+		t.Fatalf("AutoContrastPoints: sub=(%d,%d) tight=(%d,%d)", subBp, subWp, tightBp, tightWp)
+	}
+
+	assertNRGBAMatch("Rotate90(CW)", Rotate90(sub, 1), Rotate90(tight, 1))
+	assertNRGBAMatch("Rotate90(CCW)", Rotate90(sub, 0), Rotate90(tight, 0))
+	assertNRGBAMatch("Rotate180", Rotate180(sub), Rotate180(tight))
+	bg := color.NRGBA{R: 12, G: 34, B: 56, A: 255}
+	assertNRGBAMatch("Rotate(17.5)", Rotate(sub, 17.5, bg), Rotate(tight, 17.5, bg))
+	assertNRGBAMatch("ApplyCircularMask", ApplyCircularMask(sub, image.Pt(20, 15), 14, 3, 4, bg), ApplyCircularMask(tight, image.Pt(20, 15), 14, 3, 4, bg))
+
+	grayParent := image.NewGray(image.Rect(0, 0, 64, 52))
+	for y := 0; y < 52; y++ {
+		for x := 0; x < 64; x++ {
+			grayParent.SetGray(x, y, color.Gray{Y: uint8((x*9 + y*5 + 31) % 256)})
+		}
+	}
+	graySub := grayParent.SubImage(subRect).(*image.Gray)
+	grayTight := image.NewGray(image.Rect(0, 0, subRect.Dx(), subRect.Dy()))
+	for y := 0; y < subRect.Dy(); y++ {
+		for x := 0; x < subRect.Dx(); x++ {
+			grayTight.SetGray(x, y, grayParent.GrayAt(subRect.Min.X+x, subRect.Min.Y+y))
+		}
+	}
+	assertGrayMatch := func(name string, got, want *image.Gray) {
+		t.Helper()
+		if got.Bounds() != want.Bounds() || !bytes.Equal(got.Pix, want.Pix) {
+			t.Fatalf("%s: gray output mismatch on non-zero-origin sub-image", name)
+		}
+	}
+	assertGrayMatch("StretchGrayPercentiles", StretchGrayPercentiles(graySub, 0.05, 0.95), StretchGrayPercentiles(grayTight, 0.05, 0.95))
+	assertGrayMatch("ApplyCLAHE", ApplyCLAHE(graySub, 2.0, 8), ApplyCLAHE(grayTight, 2.0, 8))
+}

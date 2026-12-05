@@ -9,8 +9,18 @@ import (
 
 // CloneNRGBA returns an independent image with the same bounds and pixels.
 func CloneNRGBA(src *image.NRGBA) *image.NRGBA {
-	dst := image.NewNRGBA(src.Bounds())
-	copy(dst.Pix, src.Pix)
+	b := src.Bounds()
+	dst := image.NewNRGBA(b)
+	if src.Stride == dst.Stride && len(src.Pix) >= len(dst.Pix) {
+		copy(dst.Pix, src.Pix)
+		return dst
+	}
+	rowBytes := b.Dx() * 4
+	for y := 0; y < b.Dy(); y++ {
+		srcOff := src.PixOffset(b.Min.X, b.Min.Y+y)
+		dstOff := dst.PixOffset(b.Min.X, b.Min.Y+y)
+		copy(dst.Pix[dstOff:dstOff+rowBytes], src.Pix[srcOff:srcOff+rowBytes])
+	}
 	return dst
 }
 

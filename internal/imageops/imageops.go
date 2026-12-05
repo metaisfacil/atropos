@@ -47,7 +47,7 @@ func StretchGrayPercentiles(src *image.Gray, lowPct, highPct float64) *image.Gra
 	var hist [256]int
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			hist[src.GrayAt(x, y).Y]++
+			hist[src.GrayAt(b.Min.X+x, b.Min.Y+y).Y]++
 		}
 	}
 
@@ -115,7 +115,7 @@ func StretchGrayPercentiles(src *image.Gray, lowPct, highPct float64) *image.Gra
 	scale := 255.0 / float64(vhigh-vlow)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			v := int(src.GrayAt(x, y).Y)
+			v := int(src.GrayAt(b.Min.X+x, b.Min.Y+y).Y)
 			mapped := int(float64(v-vlow) * scale)
 			dst.SetGray(x, y, color.Gray{Y: raster.ClampByte(mapped)})
 		}
@@ -201,7 +201,6 @@ func ApplyCLAHE(src *image.Gray, clipLimit float64, tileSize int) *image.Gray {
 	}
 	cdfs := make([]tileCDF, tw*th)
 
-	srcStride := src.Stride
 	dstStride := dst.Stride
 	for ty := 0; ty < th; ty++ {
 		for tx := 0; tx < tw; tx++ {
@@ -213,7 +212,7 @@ func ApplyCLAHE(src *image.Gray, clipLimit float64, tileSize int) *image.Gray {
 			var hist [256]int
 			n := 0
 			for yy := y0; yy < y1; yy++ {
-				srcRow := yy * srcStride
+				srcRow := src.PixOffset(b.Min.X, b.Min.Y+yy)
 				for xx := x0; xx < x1; xx++ {
 					hist[src.Pix[srcRow+xx]]++
 					n++
@@ -268,7 +267,7 @@ func ApplyCLAHE(src *image.Gray, clipLimit float64, tileSize int) *image.Gray {
 				ty1 = th - 1
 				wy = 0
 			}
-			srcRow := y * srcStride
+			srcRow := src.PixOffset(b.Min.X, b.Min.Y+y)
 			dstRow := y * dstStride
 			for x := 0; x < w; x++ {
 				fx := (float64(x)/float64(w))*float64(tw) - 0.5
@@ -459,7 +458,7 @@ func Rotate90(src *image.NRGBA, flipCode int) *image.NRGBA {
 		go func(y0, y1 int) {
 			defer wg.Done()
 			for y := y0; y < y1; y++ {
-				srcRowBase := (b.Min.Y+y)*src.Stride + b.Min.X*4
+				srcRowBase := src.PixOffset(b.Min.X, b.Min.Y+y)
 				for x := 0; x < w; x++ {
 					si := srcRowBase + x*4
 					var di int
@@ -506,7 +505,7 @@ func Rotate180(src *image.NRGBA) *image.NRGBA {
 		go func(y0, y1 int) {
 			defer wg.Done()
 			for y := y0; y < y1; y++ {
-				srcRowBase := (b.Min.Y+y)*src.Stride + b.Min.X*4
+				srcRowBase := src.PixOffset(b.Min.X, b.Min.Y+y)
 				dstRowBase := (h - 1 - y) * dst.Stride
 				for x := 0; x < w; x++ {
 					si := srcRowBase + x*4
@@ -577,7 +576,7 @@ func Rotate(src *image.NRGBA, angleDeg float64, bg color.NRGBA) *image.NRGBA {
 				fx := sx - float64(ix0)
 				fy := sy - float64(iy0)
 
-				si := iy0*src.Stride + ix0*4
+				si := src.PixOffset(b.Min.X+ix0, b.Min.Y+iy0)
 				siBottom := si + src.Stride
 				di := dstRow + x*4
 				for channel := 0; channel < 4; channel++ {
@@ -672,7 +671,7 @@ func ApplyCircularMask(src *image.NRGBA, center image.Point, radius, featherSize
 				ddy := float64(y) - float64(center.Y)
 				alphaRow[x] = mask.Alpha(ddx*ddx + ddy*ddy)
 			}
-			srcOffset := (b.Min.Y+y-src.Rect.Min.Y)*src.Stride + (b.Min.X-src.Rect.Min.X)*4
+			srcOffset := src.PixOffset(b.Min.X, b.Min.Y+y)
 			dstOffset := y * dst.Stride
 			raster.BlendMaskRow(
 				src.Pix[srcOffset:srcOffset+w*4], dst.Pix[dstOffset:dstOffset+w*4],

@@ -163,6 +163,9 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 }
 
 func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
+	if ke.State != key.Press || e.hasOpenModal() {
+		return
+	}
 	name := string(ke.Name)
 	lower := strings.ToLower(name)
 	shortcutMod := ke.Modifiers.Contain(key.ModShortcut)

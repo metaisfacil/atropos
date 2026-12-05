@@ -59,6 +59,7 @@ func CheckAll(root string) ([]Violation, error) {
 		CheckLayoutRootOrder,
 		CheckShortcutFilterOptionalModifiers,
 		CheckModeSwitchSyncModeUpdate,
+		CheckHandleEditorKeyDownGuardsEntry,
 	}
 	for _, fn := range checks {
 		vs, err := fn(root)
@@ -1023,4 +1024,61 @@ func CheckModeSwitchSyncModeUpdate(root string) ([]Violation, error) {
 		}}, nil
 	}
 	return nil, nil
+}
+
+// CheckHandleEditorKeyDownGuardsEntry verifies (*EditorUI).handleEditorKeyDown
+// rejects non-Press events and open modals via leading early-return guards at
+// function entry, so direct callers and future shortcut branches cannot bypass
+// press-only or modal isolation invariants.
+func CheckHandleEditorKeyDownGuardsEntry(root string) ([]Violation, error) {
+	files, err := parseDirNonTest(root, "ui")
+	if err != nil {
+		return nil, err
+	}
+	pf, fd, ok := findAppMethod(files, "handleEditorKeyDown")
+	if !ok {
+		return []Violation{{Rule: "HandleEditorKeyDownGuardsEntry", Message: "(*EditorUI).handleEditorKeyDown not found"}}, nil
+	}
+	hasPressGuard := false
+	hasModalGuard := false
+	for _, stmt := range fd.Body.List {
+		ifStmt, ok := stmt.(*ast.IfStmt)
+		if !ok || ifStmt.Else != nil || len(ifStmt.Body.List) != 1 {
+			break
+		}
+		if _, isRet := ifStmt.Body.List[0].(*ast.ReturnStmt); !isRet {
+			break
+		}
+		ast.Inspect(ifStmt.Cond, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				if x.Sel.Name == "Press" || x.Sel.Name == "State" {
+					hasPressGuard = true
+				}
+			case *ast.CallExpr:
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "hasOpenModal" {
+					hasModalGuard = true
+				}
+			}
+			return true
+		})
+	}
+	var vs []Violation
+	if !hasPressGuard {
+		vs = append(vs, Violation{
+			Rule:    "HandleEditorKeyDownGuardsEntry",
+			File:    pf.relPath,
+			Line:    lineOf(pf.fset, fd.Pos()),
+			Message: "handleEditorKeyDown must guard ke.State != key.Press via an early return at function entry",
+		})
+	}
+	if !hasModalGuard {
+		vs = append(vs, Violation{
+			Rule:    "HandleEditorKeyDownGuardsEntry",
+			File:    pf.relPath,
+			Line:    lineOf(pf.fset, fd.Pos()),
+			Message: "handleEditorKeyDown must guard e.hasOpenModal() via an early return at function entry",
+		})
+	}
+	return vs, nil
 }
