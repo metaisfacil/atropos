@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -301,6 +302,11 @@ func attachWindowOption(hwnd uintptr) (zenity.Option, bool) {
 func openSystemURL(url string) error {
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Start()
+}
+
+func openSystemFolder(dir string) error {
+	cmd := exec.Command("explorer.exe", filepath.Clean(dir))
 	return cmd.Start()
 }
 

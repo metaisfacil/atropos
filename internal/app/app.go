@@ -9,6 +9,7 @@ import (
 
 	"atropos/internal/compositor"
 	"atropos/internal/preview"
+	"atropos/internal/sam3"
 )
 
 // App struct holds all application state.
@@ -194,7 +195,8 @@ type App struct {
 
 	// SAM3 crop mode: engine, cancellation, progress and detection cache
 	// (see sam3.go).
-	sam3 sam3State
+	sam3Precision string
+	sam3          sam3State
 }
 
 const (
@@ -221,6 +223,7 @@ func NewApp() *App {
 		warpFillColor:     color.NRGBA{R: 255, G: 255, B: 255, A: 255},
 		discCenterCutout:  true,
 		discCutoutPercent: 11,
+		sam3Precision:     normalizeSAM3Precision(sam3.DefaultConfig().Precision),
 	}
 	app.previewAssets = preview.NewStore(preview.DefaultCacheSize, app.logf)
 	app.calibrationPreviewAssets = preview.NewStore(1, app.logf)

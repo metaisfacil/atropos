@@ -22,34 +22,84 @@ type onnxSAM3Engine struct {
 	orienter *sam3.Orienter
 }
 
-func newONNXSAM3Engine(logf func(format string, args ...interface{})) *onnxSAM3Engine {
-	return &onnxSAM3Engine{logf: logf, cfg: sam3.DefaultConfig()}
+func newONNXSAM3Engine(logf func(format string, args ...interface{}), precision string) *onnxSAM3Engine {
+	cfg := sam3.DefaultConfig()
+	if p := normalizeSAM3Precision(precision); precision != "" {
+		cfg.Precision = p
+	}
+	return &onnxSAM3Engine{logf: logf, cfg: cfg}
+}
+
+func (e *onnxSAM3Engine) SetPrecision(precision string) {
+	p := normalizeSAM3Precision(precision)
+	e.mu.Lock()
+	if e.cfg.Precision == p {
+		e.mu.Unlock()
+		return
+	}
+	e.cfg.Precision = p
+	oldModel := e.model
+	e.model = nil
+	e.mu.Unlock()
+	if oldModel != nil {
+		oldModel.Close()
+	}
+}
+
+func (e *onnxSAM3Engine) configSnapshot() sam3.Config {
+	e.mu.Lock()
+	cfg := e.cfg
+	e.mu.Unlock()
+	return cfg
 }
 
 func (e *onnxSAM3Engine) Status() SAM3Status {
-	st := sam3.CheckAssets(e.cfg)
-	ost := sam3.CheckOrientAssets(e.cfg)
+	e.mu.Lock()
+	cfg := e.cfg
+	loaded := e.model != nil
+	device := ""
+	if e.model != nil {
+		device = e.model.Device()
+	}
+	e.mu.Unlock()
+
+	st := sam3.CheckAssets(cfg)
+	ost := sam3.CheckOrientAssets(cfg)
 	orientBytes := ost.MissingBytes
 	// Avoid double-counting the shared ONNX Runtime download when core SAM3
 	// assets are also missing.
 	if !st.Ready && !ost.Ready {
 		orientBytes = min(orientBytes, sam3.OrientModelsApproxBytes())
 	}
-	out := SAM3Status{
+	return SAM3Status{
 		Ready:              st.Ready,
+		Loaded:             loaded,
+		Device:             device,
+		Precision:          cfg.Precision,
 		Dir:                st.Dir,
 		Missing:            append([]string(nil), st.Missing...),
 		MissingBytes:       st.MissingBytes,
 		OrientReady:        ost.Ready,
 		OrientMissingBytes: orientBytes,
+		CachedBytes:        sam3.CachedBytes(cfg),
 	}
+}
+
+func (e *onnxSAM3Engine) DeleteAssets() (sam3.DeleteResult, error) {
 	e.mu.Lock()
-	if e.model != nil {
-		out.Loaded = true
-		out.Device = e.model.Device()
-	}
+	cfg := e.cfg
+	oldModel := e.model
+	oldOri := e.orienter
+	e.model = nil
+	e.orienter = nil
 	e.mu.Unlock()
-	return out
+	if oldModel != nil {
+		oldModel.Close()
+	}
+	if oldOri != nil {
+		oldOri.Close()
+	}
+	return sam3.DeleteAssets(cfg)
 }
 
 func adaptSAM3Progress(progress func(stage string, done, total int64)) func(sam3.Progress) {
@@ -61,19 +111,20 @@ func adaptSAM3Progress(progress func(stage string, done, total int64)) func(sam3
 }
 
 func (e *onnxSAM3Engine) Ensure(ctx context.Context, progress func(stage string, done, total int64)) error {
-	return sam3.EnsureAssets(ctx, e.cfg, adaptSAM3Progress(progress))
+	return sam3.EnsureAssets(ctx, e.configSnapshot(), adaptSAM3Progress(progress))
 }
 
 func (e *onnxSAM3Engine) EnsureOrient(ctx context.Context, progress func(stage string, done, total int64)) error {
-	return sam3.EnsureOrientAssets(ctx, e.cfg, adaptSAM3Progress(progress))
+	return sam3.EnsureOrientAssets(ctx, e.configSnapshot(), adaptSAM3Progress(progress))
 }
 
 func (e *onnxSAM3Engine) Orient(ctx context.Context, in sam3.OrientInput, progress func(stage string, done, total int64)) (sam3.OrientResult, error) {
 	e.mu.Lock()
 	ori := e.orienter
+	cfg := e.cfg
 	e.mu.Unlock()
 	if ori == nil {
-		created, err := sam3.NewOrienter(e.cfg)
+		created, err := sam3.NewOrienter(cfg)
 		if err != nil {
 			return sam3.OrientResult{}, fmt.Errorf("initializing auto-rotation: %w", err)
 		}
@@ -92,16 +143,23 @@ func (e *onnxSAM3Engine) Orient(ctx context.Context, in sam3.OrientInput, progre
 func (e *onnxSAM3Engine) Detect(ctx context.Context, img *image.NRGBA, prompts []string, confidence float64, progress func(stage string, done, total int64)) ([]segment.Instance, error) {
 	e.mu.Lock()
 	model := e.model
+	cfg := e.cfg
 	e.mu.Unlock()
 	if model == nil {
-		m, err := sam3.Load(ctx, e.cfg, adaptSAM3Progress(progress))
+		m, err := sam3.Load(ctx, cfg, adaptSAM3Progress(progress))
 		if err != nil {
 			return nil, fmt.Errorf("loading SAM3: %w", err)
 		}
 		if e.logf != nil {
-			e.logf("SAM3: models loaded on %s", m.Device())
+			e.logf("SAM3: models (%s) loaded on %s", cfg.Precision, m.Device())
 		}
 		e.mu.Lock()
+		// If precision changed while loading, discard the stale model.
+		if e.cfg.Precision != cfg.Precision {
+			e.mu.Unlock()
+			m.Close()
+			return nil, fmt.Errorf("SAM3 precision changed during load; try again")
+		}
 		e.model = m
 		e.mu.Unlock()
 		model = m

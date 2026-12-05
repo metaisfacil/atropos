@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -25,7 +26,68 @@ const (
 	defaultSAM3PromptsText      = "photo, document, card, booklet, leaflet, disc"
 	defaultSAM3ConfPct          = 50
 	defaultSAM3NonRectMarginPct = 2.0
+	defaultSAM3Precision        = "q8"
 )
+
+// openSAM3FolderFunc opens the SAM3 model storage directory in the OS file
+// browser; replaced in unit tests.
+var openSAM3FolderFunc = openSystemFolder
+
+func sam3PrecisionLabel(prec string) string {
+	p := strings.ToLower(strings.TrimSpace(prec))
+	if p == "" {
+		p = defaultSAM3Precision
+	}
+	return strings.ToUpper(p)
+}
+
+func sam3ModelStatusLine(status SAM3Status, fallbackPrec string, includeAutoRotate bool) string {
+	prec := status.Precision
+	if prec == "" {
+		prec = fallbackPrec
+	}
+	precLabel := sam3PrecisionLabel(prec)
+	switch {
+	case status.Loaded && status.Device != "":
+		line := fmt.Sprintf("SAM3 %s models loaded (%s)", precLabel, status.Device)
+		if includeAutoRotate && !status.OrientReady && status.OrientMissingBytes > 0 {
+			line += fmt.Sprintf(" · auto-rotate downloads %s", formatSAM3Bytes(status.OrientMissingBytes))
+		}
+		return line
+	case status.Ready:
+		line := fmt.Sprintf("SAM3 %s models cached locally", precLabel)
+		if includeAutoRotate && !status.OrientReady && status.OrientMissingBytes > 0 {
+			line += fmt.Sprintf(" · auto-rotate downloads %s", formatSAM3Bytes(status.OrientMissingBytes))
+		}
+		return line
+	case status.MissingBytes > 0:
+		total := status.MissingBytes
+		if includeAutoRotate && !status.OrientReady {
+			total += status.OrientMissingBytes
+		}
+		return fmt.Sprintf("SAM3 %s models not downloaded (%s)", precLabel, formatSAM3Bytes(total))
+	default:
+		return ""
+	}
+}
+
+func formatSAM3Bytes(n int64) string {
+	if n <= 0 {
+		return ""
+	}
+	mb := float64(n) / (1 << 20)
+	if mb >= 1024 {
+		return fmt.Sprintf("~%.1f GB", mb/1024.0)
+	}
+	if mb < 1 {
+		return "<1 MB"
+	}
+	return fmt.Sprintf("~%.0f MB", mb)
+}
+
+func formatSAM3BytesNoBreak(n int64) string {
+	return strings.ReplaceAll(formatSAM3Bytes(n), " ", "\u00A0")
+}
 
 // sam3Palette gives each detected object a distinct, legible overlay color.
 var sam3Palette = []color.NRGBA{
@@ -124,6 +186,145 @@ func (e *EditorUI) SetSAM3AutoDetect(enabled bool) {
 	e.saveSettings(next)
 }
 
+// SetSAM3Precision updates and persists the SAM3 model quantization ("q4f16",
+// "q8", "fp16", "fp32"), clears any cached detections from the previous quant,
+// and refreshes SAM3Status once the backend applies the change.
+func (e *EditorUI) SetSAM3Precision(prec string) {
+	prec = strings.ToLower(strings.TrimSpace(prec))
+	switch prec {
+	case "q4f16", "q8", "fp16", "fp32":
+	default:
+		prec = defaultSAM3Precision
+	}
+	next := e.settings
+	next.SAM3Precision = prec
+	e.settings = next
+	e.sam3Entry = nil
+	e.sam3Objects = nil
+	e.sam3Thumbs = nil
+	e.sam3HoverIdx = -1
+	e.sam3PickerOpen = false
+	e.accSAM3SettingsOpen = true
+	e.optionsState.sam3Notice = ""
+
+	if e.app == nil {
+		return
+	}
+	cfg := next
+	e.runBackend(func() {
+		err := e.app.SaveAllSettings(cfg)
+		st := e.app.SAM3Status()
+		e.postUI(func() {
+			e.sam3Status = st
+			e.sam3StatusLoaded = true
+			if err != nil {
+				e.showError(err)
+			}
+		})
+	})
+}
+
+// openSAM3ModelsFolder ensures the SAM3 asset cache folder exists and opens it
+// in the OS file browser.
+func (e *EditorUI) openSAM3ModelsFolder() {
+	dir := strings.TrimSpace(e.sam3Status.Dir)
+	if dir == "" && e.app != nil {
+		st := e.app.SAM3Status()
+		e.sam3Status = st
+		e.sam3StatusLoaded = true
+		dir = strings.TrimSpace(st.Dir)
+	}
+	if dir == "" {
+		e.showError(errors.New("SAM3 model cache directory is unavailable"))
+		return
+	}
+	openFn := openSAM3FolderFunc
+	e.runBackend(func() {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			e.postUI(func() { e.showError(fmt.Errorf("creating SAM3 models folder: %w", err)) })
+			return
+		}
+		if err := openFn(dir); err != nil {
+			e.postUI(func() { e.showError(fmt.Errorf("opening SAM3 models folder: %w", err)) })
+		}
+	})
+}
+
+// handleDeleteSAM3Models prompts for confirmation and deletes locally cached
+// SAM3 models and runtime libraries.
+func (e *EditorUI) handleDeleteSAM3Models() {
+	if e.app == nil || e.sam3Detecting || e.sam3Cropping {
+		return
+	}
+	e.optionsState.ddSAM3Precision.open = false
+	if e.overlays != nil && e.overlays.activeMenu == &e.optionsState.ddSAM3Precision {
+		e.overlays.activeMenu = nil
+	}
+	status := e.app.SAM3Status()
+	e.sam3Status = status
+	e.sam3StatusLoaded = true
+
+	sizeNote := ""
+	if s := formatSAM3BytesNoBreak(status.CachedBytes); s != "" {
+		sizeNote = " (" + s + ")"
+	}
+	msg := fmt.Sprintf("Delete all cached SAM3 models and runtime files%s?\nYou can download them again any time from SAM3 mode.", sizeNote)
+	note := ""
+	if status.Loaded {
+		note = "Loaded ONNX Runtime libraries remain locked until Atropos closes."
+	}
+	e.confirmDialog = &confirmDialogState{
+		Title:       "Delete SAM3 Models",
+		Message:     msg,
+		DetailLabel: "Cache folder",
+		Detail:      status.Dir,
+		Note:        note,
+		YesLabel:    "Delete",
+		CancelLabel: "Cancel",
+		YesVariant:  btnDanger,
+		OnYes: func() {
+			e.confirmDialog = nil
+			e.deleteSAM3Models()
+		},
+		OnCancel: func() {
+			e.confirmDialog = nil
+		},
+	}
+	e.invalidate()
+}
+
+func (e *EditorUI) deleteSAM3Models() {
+	if e.app == nil {
+		return
+	}
+	e.sam3Gen++
+	e.app.CancelSAM3()
+	e.sam3Entry = nil
+	e.sam3Objects = nil
+	e.sam3Thumbs = nil
+	e.sam3HoverIdx = -1
+	e.sam3PickerOpen = false
+	e.accSAM3SettingsOpen = true
+	e.optionsState.sam3Notice = ""
+
+	e.runBackend(func() {
+		res, err := e.app.DeleteSAM3Models()
+		st := e.app.SAM3Status()
+		e.postUI(func() {
+			e.sam3Status = st
+			e.sam3StatusLoaded = true
+			if err != nil {
+				e.showError(fmt.Errorf("deleting SAM3 models: %w", err))
+				return
+			}
+			if res != nil && res.Message != "" {
+				e.showStatus(res.Message)
+				e.optionsState.sam3Notice = res.Message
+			}
+		})
+	})
+}
+
 func (e *EditorUI) handleSAM3Detect() {
 	if e.app == nil || !e.imageLoaded || e.cropSkipped || e.canRecrop || e.isBusy() {
 		return
@@ -141,34 +342,40 @@ func (e *EditorUI) handleSAM3Detect() {
 		if needOrient {
 			totalBytes += status.OrientMissingBytes
 		}
-		mb := float64(totalBytes) / (1 << 20)
+		precLabel := status.Precision
+		if precLabel == "" {
+			precLabel = e.settings.SAM3Precision
+		}
+		precLabel = sam3PrecisionLabel(precLabel)
 		var title, msg string
 		switch {
 		case needCore && needOrient:
-			sizeNote := "~910 MB"
-			if mb >= 1 {
-				sizeNote = fmt.Sprintf("~%.0f MB", mb)
+			sizeNote := formatSAM3BytesNoBreak(totalBytes)
+			if sizeNote == "" {
+				sizeNote = "~910\u00A0MB"
 			}
 			title = "Download SAM3 Models"
-			msg = fmt.Sprintf("SAM3 crop mode with Auto-rotate needs to download ONNX Runtime, SAM3 (q8), and orientation models (%s).\n\nCache folder:\n%s\n\nDownload now?", sizeNote, status.Dir)
+			msg = fmt.Sprintf("Download ONNX Runtime, SAM3 %s, and orientation models (%s)?", precLabel, sizeNote)
 		case needCore:
-			sizeNote := "~890 MB"
-			if mb >= 1 {
-				sizeNote = fmt.Sprintf("~%.0f MB", mb)
+			sizeNote := formatSAM3BytesNoBreak(totalBytes)
+			if sizeNote == "" {
+				sizeNote = "~890\u00A0MB"
 			}
 			title = "Download SAM3 Models"
-			msg = fmt.Sprintf("SAM3 crop mode needs to download ONNX Runtime and the SAM3 (q8) segmentation models (%s).\n\nCache folder:\n%s\n\nDownload now?", sizeNote, status.Dir)
+			msg = fmt.Sprintf("Download ONNX Runtime and SAM3 %s models (%s)?", precLabel, sizeNote)
 		default:
-			sizeNote := "~22 MB"
-			if mb >= 1 {
-				sizeNote = fmt.Sprintf("~%.0f MB", mb)
+			sizeNote := formatSAM3BytesNoBreak(totalBytes)
+			if sizeNote == "" {
+				sizeNote = "~22\u00A0MB"
 			}
 			title = "Download Auto-Rotation Models"
-			msg = fmt.Sprintf("SAM3 Auto-rotate needs to download the text and document orientation models (%s).\n\nCache folder:\n%s\n\nDownload now?", sizeNote, status.Dir)
+			msg = fmt.Sprintf("Download text and document orientation models (%s)?", sizeNote)
 		}
 		e.confirmDialog = &confirmDialogState{
 			Title:       title,
 			Message:     msg,
+			DetailLabel: "Cache folder",
+			Detail:      status.Dir,
 			YesLabel:    "Download",
 			CancelLabel: "Cancel",
 			YesVariant:  btnPrimary,
@@ -312,16 +519,17 @@ func (e *EditorUI) handleSAM3Crop(index int) {
 		e.sam3Status = status
 		e.sam3StatusLoaded = true
 		if !status.OrientReady {
-			mb := float64(status.OrientMissingBytes) / (1 << 20)
-			sizeNote := "~22 MB"
-			if mb >= 1 {
-				sizeNote = fmt.Sprintf("~%.0f MB", mb)
+			sizeNote := formatSAM3BytesNoBreak(status.OrientMissingBytes)
+			if sizeNote == "" {
+				sizeNote = "~22\u00A0MB"
 			}
-			msg := fmt.Sprintf("SAM3 Auto-rotate needs to download the text and document orientation models (%s).\n\nCache folder:\n%s\n\nDownload now?", sizeNote, status.Dir)
+			msg := fmt.Sprintf("Download text and document orientation models (%s)?", sizeNote)
 			e.sam3PickerOpen = false
 			e.confirmDialog = &confirmDialogState{
 				Title:       "Download Auto-Rotation Models",
 				Message:     msg,
+				DetailLabel: "Cache folder",
+				Detail:      status.Dir,
 				YesLabel:    "Download",
 				CancelLabel: "Cancel",
 				YesVariant:  btnPrimary,
@@ -577,23 +785,11 @@ func (e *EditorUI) layoutSAM3Panel(gtx layout.Context) layout.Dimensions {
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-										return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(4)}.Layout(gtx,
-											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return e.tooltips.Wrap(gtx, "chk_sam3_autorotate",
-													"Detect text angle on discs/irregular shapes and 0°/90°/180°/270° upright orientation on rectangular crops",
-													func(gtx layout.Context) layout.Dimensions {
-														return layoutCheckbox(gtx, e.th, &e.chkSAM3AutoRotate, e.sam3AutoRotate, "Auto-rotate", "", enabled)
-													})
-											}),
-											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												lbl := material.Label(e.th, unit.Sp(11), "Rotates discs by text orientation and turns rectangular crops upright.")
-												lbl.Color = colTextMuted
-												if !enabled {
-													lbl.Color = scaleAlpha(lbl.Color, 0.5)
-												}
-												return lbl.Layout(gtx)
-											}),
-										)
+										return e.tooltips.Wrap(gtx, "chk_sam3_autorotate",
+											"Detect text angle on discs/irregular shapes and 0°/90°/180°/270° upright orientation on rectangular crops",
+											func(gtx layout.Context) layout.Dimensions {
+												return layoutCheckbox(gtx, e.th, &e.chkSAM3AutoRotate, e.sam3AutoRotate, "Auto-rotate", "", enabled)
+											})
 									})
 								}),
 							)
@@ -611,25 +807,7 @@ func (e *EditorUI) layoutSAM3Panel(gtx layout.Context) layout.Dimensions {
 		}))
 	} else {
 		// Compact runtime / asset status hint.
-		statusLine := ""
-		if e.sam3Status.Loaded && e.sam3Status.Device != "" {
-			statusLine = fmt.Sprintf("SAM3 ready (%s)", e.sam3Status.Device)
-			if e.sam3AutoRotate && !e.sam3Status.OrientReady && e.sam3Status.OrientMissingBytes > 0 {
-				statusLine += fmt.Sprintf(" · auto-rotate downloads ~%.0f MB", float64(e.sam3Status.OrientMissingBytes)/(1<<20))
-			}
-		} else if e.sam3Status.Ready {
-			statusLine = "SAM3 models cached locally"
-			if e.sam3AutoRotate && !e.sam3Status.OrientReady && e.sam3Status.OrientMissingBytes > 0 {
-				statusLine += fmt.Sprintf(" · auto-rotate downloads ~%.0f MB", float64(e.sam3Status.OrientMissingBytes)/(1<<20))
-			}
-		} else if e.sam3Status.MissingBytes > 0 {
-			total := e.sam3Status.MissingBytes
-			if e.sam3AutoRotate && !e.sam3Status.OrientReady {
-				total += e.sam3Status.OrientMissingBytes
-			}
-			statusLine = fmt.Sprintf("First run downloads ~%.0f MB of SAM3 models", float64(total)/(1<<20))
-		}
-		if statusLine != "" {
+		if statusLine := sam3ModelStatusLine(e.sam3Status, e.settings.SAM3Precision, e.sam3AutoRotate); statusLine != "" {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(e.th, unit.Sp(11), statusLine)

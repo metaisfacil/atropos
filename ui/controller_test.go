@@ -44,6 +44,9 @@ type stubBackend struct {
 	sam3LastCropReq    SAM3CropRequest
 	sam3CancelCalls    int
 	sam3ResetCalls     int
+	sam3DeleteCalls    int
+	sam3DeleteResult   *SAM3DeleteResult
+	sam3DeleteErr      error
 }
 
 func newStubBackend() *stubBackend {
@@ -69,8 +72,9 @@ func newStubBackend() *stubBackend {
 			SAM3Confidence:            defaultSAM3ConfPct,
 			SAM3Margin:                0,
 			SAM3NonRectMargin:         defaultSAM3NonRectMarginPct,
+			SAM3Precision:             defaultSAM3Precision,
 		},
-		sam3Status: SAM3Status{Ready: true, OrientReady: true, Dir: "/tmp/sam3"},
+		sam3Status: SAM3Status{Ready: true, OrientReady: true, Precision: defaultSAM3Precision, Dir: "/tmp/sam3"},
 	}
 }
 
@@ -111,7 +115,13 @@ func (s *stubBackend) SetHost(AppHost)                 {}
 func (s *stubBackend) Logf(string, ...interface{})     {}
 func (s *stubBackend) OpenURL(string) error            { return nil }
 func (s *stubBackend) GetAllSettings() AllSettings     { return s.settings }
-func (s *stubBackend) SaveAllSettings(c AllSettings) error { s.settings = c; return nil }
+func (s *stubBackend) SaveAllSettings(c AllSettings) error {
+	s.settings = c
+	if c.SAM3Precision != "" {
+		s.sam3Status.Precision = c.SAM3Precision
+	}
+	return nil
+}
 func (s *stubBackend) GetLaunchArgs() LaunchArgs       { return LaunchArgs{} }
 func (s *stubBackend) OpenImageDialog() (string, error) { return "", nil }
 func (s *stubBackend) OpenSaveDialog() (string, error)  { return "", nil }
@@ -215,6 +225,28 @@ func (s *stubBackend) ResetSAM3() (*ProcessResult, error) {
 }
 func (s *stubBackend) CancelSAM3() bool           { s.sam3CancelCalls++; return false }
 func (s *stubBackend) SAM3Progress() SAM3Progress { return SAM3Progress{} }
+func (s *stubBackend) DeleteSAM3Models() (*SAM3DeleteResult, error) {
+	s.sam3DeleteCalls++
+	if s.sam3DeleteErr != nil {
+		return nil, s.sam3DeleteErr
+	}
+	removed := s.sam3Status.CachedBytes
+	s.sam3Status.Ready = false
+	s.sam3Status.Loaded = false
+	s.sam3Status.Device = ""
+	s.sam3Status.OrientReady = false
+	s.sam3Status.CachedBytes = 0
+	if s.sam3Status.MissingBytes == 0 {
+		s.sam3Status.MissingBytes = 890 * 1024 * 1024
+	}
+	if s.sam3DeleteResult != nil {
+		return s.sam3DeleteResult, nil
+	}
+	return &SAM3DeleteResult{
+		RemovedBytes: removed,
+		Message:      "Deleted cached SAM3 models",
+	}, nil
+}
 func (s *stubBackend) Undo() (*ProcessResult, error)                                        { return &ProcessResult{}, nil }
 func (s *stubBackend) Redo() (*ProcessResult, error)                                        { return &ProcessResult{}, nil }
 func (s *stubBackend) Crop(CropRequest) (*ProcessResult, error)                             { return s.cleanResult(""), nil }

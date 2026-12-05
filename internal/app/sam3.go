@@ -30,8 +30,9 @@ import (
 // and models are downloaded on first use only when the request allows it.
 
 type (
-	SAM3Status       = appapi.SAM3Status
-	SAM3Progress     = appapi.SAM3Progress
+	SAM3Status        = appapi.SAM3Status
+	SAM3DeleteResult  = appapi.SAM3DeleteResult
+	SAM3Progress      = appapi.SAM3Progress
 	SAM3DetectRequest = appapi.SAM3DetectRequest
 	SAM3DetectResult = appapi.SAM3DetectResult
 	SAM3Object       = appapi.SAM3Object
@@ -58,6 +59,9 @@ const (
 type sam3Engine interface {
 	// Status reports asset availability and, once loaded, the device.
 	Status() SAM3Status
+	// SetPrecision changes the target model quantization ("q4f16", "q8", "fp16",
+	// "fp32"), releasing any loaded sessions if the precision changed.
+	SetPrecision(precision string)
 	// Ensure downloads any missing runtime/model files.
 	Ensure(ctx context.Context, progress func(stage string, done, total int64)) error
 	// Detect loads the models on first use and returns raw instances whose
@@ -68,6 +72,9 @@ type sam3Engine interface {
 	// Orient estimates the deskew angle and 90° clockwise quarter-turns for an
 	// isolated object cutout.
 	Orient(ctx context.Context, in sam3.OrientInput, progress func(stage string, done, total int64)) (sam3.OrientResult, error)
+	// DeleteAssets releases any loaded sessions and deletes cached SAM3 models
+	// and runtime files from disk.
+	DeleteAssets() (sam3.DeleteResult, error)
 }
 
 // sam3State groups SAM3 bookkeeping on App.
@@ -97,7 +104,10 @@ type sam3State struct {
 
 func (a *App) sam3EngineOrDefault() sam3Engine {
 	if a.sam3.engine == nil {
-		a.sam3.engine = newONNXSAM3Engine(a.logf)
+		a.touchupMu.Lock()
+		prec := a.sam3Precision
+		a.touchupMu.Unlock()
+		a.sam3.engine = newONNXSAM3Engine(a.logf, prec)
 	}
 	return a.sam3.engine
 }
@@ -229,7 +239,7 @@ func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
 	needCore := !status.Ready
 	needOrient := req.AutoRotate && !status.OrientReady
 
-	key := fmt.Sprintf("%q|%.3f", prompts, conf)
+	key := fmt.Sprintf("%s|%q|%.3f", status.Precision, prompts, conf)
 	if a.sam3Matches(img) && a.sam3.key == key && !needOrient {
 		res := a.sam3Result()
 		res.Cached = true
@@ -543,4 +553,52 @@ func (a *App) ResetSAM3() (*ProcessResult, error) {
 		Message:       "SAM3 crop reset",
 		DescreenReset: descreenReset,
 	}, nil
+}
+
+func formatSAM3BytesApprox(n int64) string {
+	if n <= 0 {
+		return "0 MB"
+	}
+	mb := float64(n) / (1 << 20)
+	if mb >= 1024 {
+		return fmt.Sprintf("~%.1f GB", mb/1024)
+	}
+	if mb >= 1 {
+		return fmt.Sprintf("~%.0f MB", mb)
+	}
+	kb := float64(n) / 1024
+	if kb >= 1 {
+		return fmt.Sprintf("~%.0f KB", kb)
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+// DeleteSAM3Models cancels any in-flight SAM3 work, unloads loaded sessions,
+// clears cached detections, and deletes locally cached SAM3 models and runtime
+// libraries from disk.
+func (a *App) DeleteSAM3Models() (*SAM3DeleteResult, error) {
+	a.CancelSAM3()
+	a.clearSAM3Detections()
+	a.sam3.device = ""
+	res, err := a.sam3EngineOrDefault().DeleteAssets()
+	out := &SAM3DeleteResult{
+		RemovedBytes:   res.RemovedBytes,
+		RemainingBytes: res.RemainingBytes,
+		RuntimeLocked:  res.RuntimeLocked,
+	}
+	if err != nil {
+		return out, err
+	}
+	switch {
+	case res.RuntimeLocked && res.RemovedBytes > 0:
+		out.Message = fmt.Sprintf("Deleted cached SAM3 models (%s). Loaded runtime libraries (%s) remain locked until Atropos restarts.", formatSAM3BytesApprox(res.RemovedBytes), formatSAM3BytesApprox(res.RemainingBytes))
+	case res.RuntimeLocked:
+		out.Message = fmt.Sprintf("Loaded ONNX Runtime libraries (%s) are in use — restart Atropos and delete again to remove them.", formatSAM3BytesApprox(res.RemainingBytes))
+	case res.RemovedBytes > 0:
+		out.Message = fmt.Sprintf("Deleted cached SAM3 models (%s)", formatSAM3BytesApprox(res.RemovedBytes))
+	default:
+		out.Message = "No cached SAM3 models found"
+	}
+	a.logf("DeleteSAM3Models: removed=%d remaining=%d locked=%v", res.RemovedBytes, res.RemainingBytes, res.RuntimeLocked)
+	return out, nil
 }

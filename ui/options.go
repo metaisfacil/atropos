@@ -42,8 +42,10 @@ type optionsModalState struct {
 	sldDiscCutoutPct   uiSlider
 	chkAutoDetectMode  widget.Clickable
 	chkAutoCornerParam widget.Clickable
-	chkSAM3AutoDetect  widget.Clickable
-	chkSAM3AutoRotate  widget.Clickable
+	ddSAM3Precision    uiDropdown
+	btnOpenSAM3Dir     widget.Clickable
+	btnDeleteSAM3      widget.Clickable
+	sam3Notice         string
 
 	// Workflow
 	chkTouchupSticky      widget.Clickable
@@ -78,21 +80,35 @@ func (o *optionsModalState) open(e *EditorUI) {
 	o.iopaintURLIn.EnsureInit(e.settings.IOPaintURL, "")
 	o.fillColorIn.EnsureInit(e.settings.WarpFillColor, "")
 	o.postSaveCmdIn.EnsureInit(e.settings.PostSaveCommand, "")
+	o.ddSAM3Precision.open = false
+	o.sam3Notice = ""
+	e.sam3StatusLoaded = false
 	e.optionsOpen = true
+}
+
+func (o *optionsModalState) close(e *EditorUI) {
+	o.ddSAM3Precision.open = false
+	if e.overlays != nil && e.overlays.activeMenu == &o.ddSAM3Precision {
+		e.overlays.activeMenu = nil
+	}
+	e.optionsOpen = false
 }
 
 func (o *optionsModalState) layout(gtx layout.Context, e *EditorUI) {
 	if o.btnDone.Clicked(gtx) {
-		e.optionsOpen = false
+		o.close(e)
 		return
 	}
 	for i, t := range optionsTabs {
 		if o.tabBtns[i].Clicked(gtx) {
+			if o.activeTab != t.id {
+				o.ddSAM3Precision.open = false
+			}
 			o.activeTab = t.id
 		}
 	}
 
-	layoutCenteredModal(gtx, &o.modalTags, colBackdrop, unit.Dp(540), unit.Dp(480), func() { e.optionsOpen = false }, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &o.modalTags, colBackdrop, unit.Dp(540), unit.Dp(480), func() { o.close(e) }, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(16), Bottom: unit.Dp(12), Left: unit.Dp(20), Right: unit.Dp(20)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -163,12 +179,20 @@ func (o *optionsModalState) layout(gtx layout.Context, e *EditorUI) {
 
 func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layout.Dimensions {
 	s := e.settings
+	sectionCount := 0
 	sectionTitle := func(txt string) layout.FlexChild {
+		topPad := unit.Dp(0)
+		if sectionCount > 0 {
+			topPad = unit.Dp(12)
+		}
+		sectionCount++
 		return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(e.th, unit.Sp(13), txt)
-			lbl.Color = colWhite
-			lbl.Font.Weight = font.Bold
-			return lbl.Layout(gtx)
+			return layout.Inset{Top: topPad}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(e.th, unit.Sp(13), txt)
+				lbl.Color = colWhite
+				lbl.Font.Weight = font.Bold
+				return lbl.Layout(gtx)
+			})
 		})
 	}
 	mutedNote := func(txt string) layout.FlexChild {
@@ -380,17 +404,27 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 			next.AutoCornerParams = !s.AutoCornerParams
 			e.saveSettings(next)
 		}
-		if o.chkSAM3AutoDetect.Clicked(gtx) {
-			next := s
-			next.SAM3AutoDetect = !s.SAM3AutoDetect
-			e.sam3AutoDetect = next.SAM3AutoDetect
-			e.saveSettings(next)
+		if o.btnOpenSAM3Dir.Clicked(gtx) {
+			e.openSAM3ModelsFolder()
 		}
-		if o.chkSAM3AutoRotate.Clicked(gtx) {
-			next := s
-			next.SAM3AutoRotate = !s.SAM3AutoRotate
-			e.sam3AutoRotate = next.SAM3AutoRotate
-			e.saveSettings(next)
+		if !e.sam3StatusLoaded && e.app != nil {
+			e.sam3Status = e.app.SAM3Status()
+			e.sam3StatusLoaded = true
+		}
+		sam3PrecEnabled := !e.sam3Detecting && !e.sam3Cropping
+		sam3HasCached := e.sam3Status.CachedBytes > 0 || e.sam3Status.Ready || e.sam3Status.OrientReady || e.sam3Status.Loaded
+		if o.btnDeleteSAM3.Clicked(gtx) && sam3PrecEnabled && sam3HasCached {
+			e.handleDeleteSAM3Models()
+		}
+		sam3Prec := strings.ToLower(strings.TrimSpace(s.SAM3Precision))
+		if sam3Prec == "" {
+			sam3Prec = defaultSAM3Precision
+		}
+		sam3PrecOpts := []uiSelectOption{
+			{Value: "q4f16", Label: "Q4F16 (~590 MB — smallest)"},
+			{Value: "q8", Label: "Q8 (~890 MB — default)"},
+			{Value: "fp16", Label: "FP16 (~1.7 GB — half precision)"},
+			{Value: "fp32", Label: "FP32 (~3.4 GB — full precision)"},
 		}
 
 		items := []layout.FlexChild{
@@ -420,28 +454,69 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 			}),
 			sectionTitle("SAM3 Mode"),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layoutCheckbox(gtx, e.th, &o.chkSAM3AutoDetect, s.SAM3AutoDetect, "Auto-detect objects when an image is loaded", "", true)
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(10)}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(e.th, unit.Sp(12), "Model quantization")
+						lbl.Color = colTextSubtle
+						return lbl.Layout(gtx)
+					}),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						return o.ddSAM3Precision.Layout(gtx, e.th, e.overlays, sam3PrecOpts, sam3Prec, sam3PrecEnabled, func(val string) {
+							if val == sam3Prec {
+								return
+							}
+							e.SetSAM3Precision(val)
+						})
+					}),
+				)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layoutCheckbox(gtx, e.th, &o.chkSAM3AutoRotate, s.SAM3AutoRotate, "Auto-rotate cropped objects", "", true)
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(10)}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(e.th, unit.Sp(12), "Model location")
+						lbl.Color = colTextSubtle
+						return lbl.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(8)}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								st := defaultButtonStyle(btnSecondary, "Open folder")
+								st.FontSize = unit.Sp(12)
+								st.Enabled = e.sam3Status.Dir != "" || e.app != nil
+								btn := func(gtx layout.Context) layout.Dimensions {
+									return layoutButton(gtx, e.th, &o.btnOpenSAM3Dir, st)
+								}
+								if e.sam3Status.Dir != "" {
+									return e.tooltips.Wrap(gtx, "opt_sam3_dir", e.sam3Status.Dir, btn)
+								}
+								return btn(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								st := defaultButtonStyle(btnDanger, "Delete models")
+								st.FontSize = unit.Sp(12)
+								st.Enabled = sam3PrecEnabled && sam3HasCached
+								tip := "No SAM3 models cached locally"
+								if sam3HasCached {
+									if sz := formatSAM3Bytes(e.sam3Status.CachedBytes); sz != "" {
+										tip = fmt.Sprintf("Delete all cached SAM3 models and runtime files (%s)", sz)
+									} else {
+										tip = "Delete all cached SAM3 models and runtime files"
+									}
+								}
+								return e.tooltips.Wrap(gtx, "opt_sam3_delete", tip, func(gtx layout.Context) layout.Dimensions {
+									return layoutButton(gtx, e.th, &o.btnDeleteSAM3, st)
+								})
+							}),
+						)
+					}),
+				)
 			}),
-			mutedNote(func() string {
-				if !e.sam3StatusLoaded && e.app != nil {
-					e.sam3Status = e.app.SAM3Status()
-					e.sam3StatusLoaded = true
-				}
-				if e.sam3Status.Loaded && e.sam3Status.Device != "" {
-					return fmt.Sprintf("Models loaded on %s (%s).", e.sam3Status.Device, e.sam3Status.Dir)
-				}
-				if e.sam3Status.Ready {
-					return fmt.Sprintf("Models cached at %s.", e.sam3Status.Dir)
-				}
-				if e.sam3Status.MissingBytes > 0 {
-					return fmt.Sprintf("Models not downloaded yet (~%.0f MB). Prompts, confidence, and margins are configured in the SAM3 sidebar.", float64(e.sam3Status.MissingBytes)/(1<<20))
-				}
-				return "Prompts, confidence, and margins are configured in the SAM3 sidebar."
-			}()),
 		)
+		if o.sam3Notice != "" {
+			items = append(items, mutedNote(o.sam3Notice))
+		} else if sam3Note := sam3ModelStatusLine(e.sam3Status, sam3Prec, false); sam3Note != "" {
+			items = append(items, mutedNote(sam3Note))
+		}
 		return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(10)}.Layout(gtx, items...)
 
 	case "workflow":

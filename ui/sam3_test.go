@@ -3,6 +3,9 @@ package ui
 import (
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"gioui.org/io/input"
@@ -399,5 +402,147 @@ func TestSAM3SettingsAccordionAutoclose(t *testing.T) {
 	ui.loadFile(scan2, false)
 	if !ui.State().SAM3SettingsOpen {
 		t.Fatal("expected SAM3 settings accordion to re-open on new image load")
+	}
+}
+
+func TestSAM3PrecisionAndOpenModelsFolder(t *testing.T) {
+	sb := newStubBackend()
+	cacheDir := filepath.Join(t.TempDir(), "sam3-models")
+	sb.sam3Status = SAM3Status{
+		Ready:        false,
+		OrientReady:  true,
+		Precision:    "q8",
+		Dir:          cacheDir,
+		MissingBytes: 1700 * 1024 * 1024,
+	}
+	sb.sam3DetectResult = &SAM3DetectResult{Objects: makeSAM3TestObjects(2)}
+
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.syncJobs = true
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "sam3-prec.png", 400, 200)
+	ui.handleModeSwitch("sam3")
+	ui.loadFile(scan, false)
+
+	// Switch quantization to fp16: persists setting and updates status & download dialog text.
+	ui.SetSAM3Precision("fp16")
+	if sb.settings.SAM3Precision != "fp16" || ui.sam3Status.Precision != "fp16" {
+		t.Fatalf("expected fp16 persisted and status refreshed: settings=%q status=%q", sb.settings.SAM3Precision, ui.sam3Status.Precision)
+	}
+	ui.SAM3Detect()
+	if ui.confirmDialog == nil {
+		t.Fatal("expected download confirmation modal for missing fp16 models")
+	}
+	if !strings.Contains(ui.confirmDialog.Message, "SAM3 FP16") || !strings.Contains(ui.confirmDialog.Message, "GB") {
+		t.Fatalf("download dialog should report selected quant and GB size, got: %q", ui.confirmDialog.Message)
+	}
+	ui.confirmDialog = nil
+
+	// Render Options -> Modes tab with the quant dropdown and folder button.
+	ui.optionsState.open(ui)
+	ui.optionsState.activeTab = "modes"
+	renderTestFrame(ui, 1200, 800)
+	ui.optionsState.close(ui)
+
+	// Opening the models folder creates the cache directory if absent and calls openSAM3FolderFunc.
+	origOpen := openSAM3FolderFunc
+	t.Cleanup(func() { openSAM3FolderFunc = origOpen })
+	var openedDir string
+	openSAM3FolderFunc = func(dir string) error {
+		openedDir = dir
+		return nil
+	}
+
+	ui.openSAM3ModelsFolder()
+	if openedDir != cacheDir {
+		t.Fatalf("openedDir = %q, want %q", openedDir, cacheDir)
+	}
+	if st, err := os.Stat(cacheDir); err != nil || !st.IsDir() {
+		t.Fatalf("expected cache directory to be created on disk: err=%v", err)
+	}
+
+	if got := sam3ModelStatusLine(SAM3Status{Ready: true, Precision: "q8"}, "q8", false); got != "SAM3 Q8 models cached locally" {
+		t.Fatalf("cached status line = %q", got)
+	}
+	if got := sam3ModelStatusLine(SAM3Status{Loaded: true, Device: "DirectML", Precision: "q8"}, "q8", false); got != "SAM3 Q8 models loaded (DirectML)" {
+		t.Fatalf("loaded status line = %q", got)
+	}
+	if got := sam3ModelStatusLine(SAM3Status{Ready: false, Precision: "fp16", MissingBytes: 1700 * 1024 * 1024}, "fp16", false); got != "SAM3 FP16 models not downloaded (~1.7 GB)" {
+		t.Fatalf("missing status line = %q", got)
+	}
+}
+
+func TestSAM3DeleteModelsConfirmationAndFlow(t *testing.T) {
+	sb := newStubBackend()
+	sb.sam3Status = SAM3Status{
+		Ready:       true,
+		Loaded:      true,
+		Device:      "DirectML",
+		OrientReady: true,
+		Precision:   "q8",
+		Dir:         "/cache/sam3",
+		CachedBytes: 912 * 1024 * 1024,
+	}
+	sb.sam3DetectResult = &SAM3DetectResult{Objects: makeSAM3TestObjects(2)}
+
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.syncJobs = true
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "sam3-del.png", 400, 200)
+	ui.handleModeSwitch("sam3")
+	ui.loadFile(scan, false)
+	ui.SAM3Detect()
+	ui.sam3PickerOpen = false
+	if len(ui.sam3Objects) != 2 {
+		t.Fatalf("expected 2 detected objects before delete, got %d", len(ui.sam3Objects))
+	}
+
+	// Open Options -> Modes and trigger Delete models: must ask for confirmation first.
+	ui.optionsState.open(ui)
+	ui.optionsState.activeTab = "modes"
+	renderTestFrame(ui, 1200, 800)
+	ui.handleDeleteSAM3Models()
+	if ui.confirmDialog == nil {
+		t.Fatal("expected confirmation modal before deleting SAM3 models")
+	}
+	normMsg := strings.ReplaceAll(ui.confirmDialog.Message, "\u00A0", " ")
+	if !strings.Contains(normMsg, "~912 MB") || ui.confirmDialog.Detail != "/cache/sam3" {
+		t.Fatalf("confirmation dialog should show size and path, got msg=%q detail=%q", ui.confirmDialog.Message, ui.confirmDialog.Detail)
+	}
+	if ui.confirmDialog.Note == "" {
+		t.Fatalf("expected locked-runtime note when models are loaded")
+	}
+	renderTestFrame(ui, 1200, 800)
+
+	// Cancelling must not delete anything.
+	ui.confirmDialog.OnCancel()
+	if sb.sam3DeleteCalls != 0 {
+		t.Fatalf("expected 0 delete calls after cancel, got %d", sb.sam3DeleteCalls)
+	}
+
+	// Confirming deletes models, clears cached UI detections, refreshes status, and shows notice.
+	ui.handleDeleteSAM3Models()
+	ui.confirmDialog.OnYes()
+	if sb.sam3DeleteCalls != 1 {
+		t.Fatalf("expected 1 delete call after confirm, got %d", sb.sam3DeleteCalls)
+	}
+	if ui.sam3Status.Ready || ui.sam3Status.Loaded || ui.sam3Status.CachedBytes != 0 {
+		t.Fatalf("expected cleared SAM3Status after delete, got %+v", ui.sam3Status)
+	}
+	if len(ui.sam3Objects) != 0 || ui.sam3Entry != nil {
+		t.Fatalf("expected UI SAM3 detections cleared after delete")
+	}
+	if ui.optionsState.sam3Notice == "" {
+		t.Fatalf("expected in-Options notice after delete")
+	}
+	renderTestFrame(ui, 1200, 800)
+	ui.optionsState.close(ui)
+
+	// Subsequent Detect must prompt to download models again.
+	ui.SAM3Detect()
+	if ui.confirmDialog == nil {
+		t.Fatal("expected download confirmation modal after deleting SAM3 models")
 	}
 }

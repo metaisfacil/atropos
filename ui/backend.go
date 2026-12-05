@@ -47,6 +47,7 @@ type LineAddRequest = appapi.LineAddRequest
 type NormalCropRequest = appapi.NormalCropRequest
 
 type SAM3Status = appapi.SAM3Status
+type SAM3DeleteResult = appapi.SAM3DeleteResult
 type SAM3Progress = appapi.SAM3Progress
 type SAM3DetectRequest = appapi.SAM3DetectRequest
 type SAM3DetectResult = appapi.SAM3DetectResult
@@ -183,6 +184,7 @@ type Backend interface {
 	ResetSAM3() (*ProcessResult, error)
 	CancelSAM3() bool
 	SAM3Progress() SAM3Progress
+	DeleteSAM3Models() (*SAM3DeleteResult, error)
 
 	Undo() (*ProcessResult, error)
 	Redo() (*ProcessResult, error)

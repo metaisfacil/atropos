@@ -269,9 +269,9 @@ func (e *EditorUI) layoutConfirmModal(gtx layout.Context) {
 		return
 	}
 
-	layoutCenteredModal(gtx, &e.confirmModalTags, colBackdropDark, unit.Dp(430), unit.Dp(320), nil, func(gtx layout.Context) layout.Dimensions {
+	layoutCenteredModal(gtx, &e.confirmModalTags, colBackdropDark, unit.Dp(480), unit.Dp(380), nil, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(20)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(14)}.Layout(gtx,
+			children := []layout.FlexChild{
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(e.th, unit.Sp(15), dlg.Title)
 					lbl.Color = colWhite
@@ -281,37 +281,78 @@ func (e *EditorUI) layoutConfirmModal(gtx layout.Context) {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(e.th, unit.Sp(13), dlg.Message)
 					lbl.Color = colText
+					lbl.LineHeight = unit.Sp(18.5)
 					return lbl.Layout(gtx)
 				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					var btns []layout.FlexChild
-					btns = append(btns, layout.Flexed(1, flexSpacer))
-					if dlg.CancelLabel != "" {
-						btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							st := defaultButtonStyle(btnSecondary, dlg.CancelLabel)
-							return layoutButton(gtx, e.th, &e.btnConfirmCancel, st)
+			}
+			if dlg.Detail != "" {
+				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					macro := op.Record(gtx.Ops)
+					dims := layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						var rows []layout.FlexChild
+						if dlg.DetailLabel != "" {
+							rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								lbl := material.Label(e.th, unit.Sp(11), dlg.DetailLabel)
+								lbl.Color = colTextMuted
+								return lbl.Layout(gtx)
+							}))
+						}
+						rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							lbl := material.Label(e.th, unit.Sp(11.5), dlg.Detail)
+							lbl.Color = colTextSubtle
+							lbl.LineHeight = unit.Sp(15.5)
+							return lbl.Layout(gtx)
 						}))
+						return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(3)}.Layout(gtx, rows...)
+					})
+					call := macro.Stop()
+					if dims.Size.X < gtx.Constraints.Max.X {
+						dims.Size.X = gtx.Constraints.Max.X
 					}
-					if dlg.NoLabel != "" {
-						btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							v := dlg.NoVariant
-							if v == 0 {
-								v = btnDanger
-							}
-							st := defaultButtonStyle(v, dlg.NoLabel)
-							return layoutButton(gtx, e.th, &e.btnConfirmNo, st)
-						}))
-					}
-					if dlg.YesLabel != "" {
-						btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							v := dlg.YesVariant
-							st := defaultButtonStyle(v, dlg.YesLabel)
-							return layoutButton(gtx, e.th, &e.btnConfirmYes, st)
-						}))
-					}
-					return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(8)}.Layout(gtx, btns...)
-				}),
-			)
+					rect := image.Rectangle{Max: dims.Size}
+					fillRRect(gtx.Ops, rect, gtx.Dp(4), colSidebarBg)
+					strokeRRect(gtx.Ops, rect, gtx.Dp(4), float32(gtx.Dp(1)), colBorder)
+					call.Add(gtx.Ops)
+					return dims
+				}))
+			}
+			if dlg.Note != "" {
+				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(e.th, unit.Sp(11.5), dlg.Note)
+					lbl.Color = colTextMuted
+					lbl.LineHeight = unit.Sp(15.5)
+					return lbl.Layout(gtx)
+				}))
+			}
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				var btns []layout.FlexChild
+				btns = append(btns, layout.Flexed(1, flexSpacer))
+				if dlg.CancelLabel != "" {
+					btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						st := defaultButtonStyle(btnSecondary, dlg.CancelLabel)
+						return layoutButton(gtx, e.th, &e.btnConfirmCancel, st)
+					}))
+				}
+				if dlg.NoLabel != "" {
+					btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						v := dlg.NoVariant
+						if v == 0 {
+							v = btnDanger
+						}
+						st := defaultButtonStyle(v, dlg.NoLabel)
+						return layoutButton(gtx, e.th, &e.btnConfirmNo, st)
+					}))
+				}
+				if dlg.YesLabel != "" {
+					btns = append(btns, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						v := dlg.YesVariant
+						st := defaultButtonStyle(v, dlg.YesLabel)
+						return layoutButton(gtx, e.th, &e.btnConfirmYes, st)
+					}))
+				}
+				return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(8)}.Layout(gtx, btns...)
+			}))
+			return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(12)}.Layout(gtx, children...)
 		})
 	})
 }

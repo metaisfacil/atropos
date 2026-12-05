@@ -271,6 +271,59 @@ func TestCheckAssetsEmptyDir(t *testing.T) {
 	}
 }
 
+func TestCachedBytesAndDeleteAssets(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sam3")
+	q8File := filepath.Join(dir, "models", "q8", "vision-encoder-q8.onnx")
+	orientFile := filepath.Join(dir, "models", "orient", "inference.onnx")
+	rtFile := filepath.Join(dir, "runtime", ORTVersion, "onnxruntime.dll")
+	unrelatedFile := filepath.Join(dir, "keep-me.txt")
+
+	for _, f := range []struct {
+		path string
+		size int
+	}{
+		{q8File, 4096},
+		{orientFile, 2048},
+		{rtFile, 1024},
+		{unrelatedFile, 512},
+	} {
+		if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", f.path, err)
+		}
+		if err := os.WriteFile(f.path, make([]byte, f.size), 0o644); err != nil {
+			t.Fatalf("write %s: %v", f.path, err)
+		}
+	}
+
+	cfg := Config{Dir: dir, Precision: "q8"}
+	if got := CachedBytes(cfg); got != 4096+2048+1024 {
+		t.Fatalf("CachedBytes = %d, want %d", got, 4096+2048+1024)
+	}
+
+	res, err := DeleteAssets(cfg)
+	if err != nil {
+		t.Fatalf("DeleteAssets: %v", err)
+	}
+	if res.RemovedBytes != 4096+2048+1024 || res.RemainingBytes != 0 || res.RuntimeLocked {
+		t.Fatalf("unexpected DeleteResult: %+v", res)
+	}
+	if got := CachedBytes(cfg); got != 0 {
+		t.Fatalf("CachedBytes after delete = %d, want 0", got)
+	}
+	// Unrelated user files outside models/ and runtime/ must not be deleted.
+	if _, err := os.Stat(unrelatedFile); err != nil {
+		t.Fatalf("expected unrelated file preserved: %v", err)
+	}
+	// Removing unrelated file and running DeleteAssets on an empty dir is a no-op.
+	_ = os.Remove(unrelatedFile)
+	if _, err := DeleteAssets(cfg); err != nil {
+		t.Fatalf("second DeleteAssets: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("expected empty cache dir to be removed, stat err = %v", err)
+	}
+}
+
 func TestDetectE2E(t *testing.T) {
 	if os.Getenv("ATROPOS_SAM3_E2E") != "1" {
 		t.Skip("set ATROPOS_SAM3_E2E=1 to download SAM3 models and run live ONNX Runtime inference")

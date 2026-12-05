@@ -1168,6 +1168,7 @@ Settings are persisted to `%AppData%\atropos\settings.json` (Windows) / `~/.conf
 | SAM3 non-rectangular margin | `sam3NonRectMargin` | *(frontend + backend default)* | Float `0.0`–`15.0` in `0.5` steps (per-side `%` for discs, irregular shapes, and holed objects, default `2.0`) |
 | SAM3 auto-rotate | `sam3AutoRotate` | *(frontend + backend default)* | `true` / `false` (default `false`) |
 | SAM3 auto-detect on image load | `sam3AutoDetect` | *(frontend + backend default)* | `true` / `false` (default `false`) |
+| SAM3 model quantization | `sam3Precision` | `sam3Precision` | `"q4f16"`, `"q8"` (default), `"fp16"`, `"fp32"` |
 
 `closeAfterSave` has no Go counterpart - consumed entirely in the frontend `handleSaveImage` handler.
 

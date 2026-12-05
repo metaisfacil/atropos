@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"testing"
 
 	"atropos/internal/raster"
@@ -18,10 +19,16 @@ type fakeSAM3Engine struct {
 	ready             bool
 	orientReady       bool
 	device            string
+	precision         string
 	ensureCalls       int
 	ensureOrientCalls int
 	detectCalls       int
 	orientCalls       int
+	setPrecisionCalls int
+	deleteCalls       int
+	deleteResult      sam3.DeleteResult
+	deleteErr         error
+	cachedBytes       int64
 	orientLastInput   sam3.OrientInput
 	orientResult      sam3.OrientResult
 	orientErr         error
@@ -29,16 +36,43 @@ type fakeSAM3Engine struct {
 	detectErr         error
 }
 
+func (f *fakeSAM3Engine) SetPrecision(prec string) {
+	f.setPrecisionCalls++
+	f.precision = prec
+}
+
 func (f *fakeSAM3Engine) Status() SAM3Status {
+	prec := f.precision
+	if prec == "" {
+		prec = defaultSAM3Precision
+	}
 	return SAM3Status{
 		Ready:              f.ready,
 		Loaded:             f.ready && f.detectCalls > 0,
 		Device:             f.device,
+		Precision:          prec,
 		Dir:                "/fake/sam3",
 		MissingBytes:       map[bool]int64{true: 0, false: 900_000_000}[f.ready],
 		OrientReady:        f.orientReady,
 		OrientMissingBytes: map[bool]int64{true: 0, false: 23_000_000}[f.orientReady],
+		CachedBytes:        f.cachedBytes,
 	}
+}
+
+func (f *fakeSAM3Engine) DeleteAssets() (sam3.DeleteResult, error) {
+	f.deleteCalls++
+	if f.deleteErr != nil {
+		return f.deleteResult, f.deleteErr
+	}
+	res := f.deleteResult
+	if res.RemovedBytes == 0 && !res.RuntimeLocked && f.cachedBytes > 0 {
+		res.RemovedBytes = f.cachedBytes
+	}
+	f.ready = false
+	f.orientReady = false
+	f.detectCalls = 0
+	f.cachedBytes = res.RemainingBytes
+	return res, nil
 }
 
 func (f *fakeSAM3Engine) Ensure(ctx context.Context, progress func(stage string, done, total int64)) error {
@@ -246,6 +280,98 @@ func TestSAM3SettingsSanitize(t *testing.T) {
 	}
 	if snapped := sanitizeSettings(AllSettings{SAM3NonRectMargin: 2.3}); snapped.SAM3NonRectMargin != 2.5 {
 		t.Errorf("snapped SAM3NonRectMargin = %.1f, want 2.5", snapped.SAM3NonRectMargin)
+	}
+	if p := sanitizeSettings(AllSettings{SAM3Precision: " FP16 "}); p.SAM3Precision != "fp16" {
+		t.Errorf("normalized SAM3Precision = %q, want fp16", p.SAM3Precision)
+	}
+	if bad := sanitizeSettings(AllSettings{SAM3Precision: "bogus"}); bad.SAM3Precision != "q8" {
+		t.Errorf("invalid SAM3Precision = %q, want q8", bad.SAM3Precision)
+	}
+}
+
+func TestSAM3PrecisionChangeResetsEngineAndCache(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+
+	const w, h = 400, 300
+	rect := segment.RotatedRect{Center: segment.Point{X: 200, Y: 150}, Width: 180, Height: 140}
+	eng := &fakeSAM3Engine{
+		ready:     true,
+		device:    "DirectML",
+		precision: "q8",
+		instances: []segment.Instance{
+			{Label: "photo", Score: 0.9, Grid: makeRectGrid(100, 75, w, h, rect)},
+		},
+	}
+	a := newSAM3TestApp(w, h, eng)
+	if _, err := a.SAM3Detect(SAM3DetectRequest{Prompts: []string{"photo"}, Confidence: 0.5}); err != nil {
+		t.Fatalf("SAM3Detect: %v", err)
+	}
+	if len(a.sam3.objects) != 1 {
+		t.Fatalf("expected 1 cached object")
+	}
+
+	s := a.GetAllSettings()
+	s.SAM3Precision = "fp16"
+	if err := a.SaveAllSettings(s); err != nil {
+		t.Fatalf("SaveAllSettings: %v", err)
+	}
+	if eng.precision != "fp16" || eng.setPrecisionCalls == 0 {
+		t.Fatalf("expected engine precision updated to fp16, got prec=%q calls=%d", eng.precision, eng.setPrecisionCalls)
+	}
+	if len(a.sam3.objects) != 0 {
+		t.Fatalf("changing precision must clear cached SAM3 detections")
+	}
+	if st := a.SAM3Status(); st.Precision != "fp16" {
+		t.Fatalf("SAM3Status().Precision = %q, want fp16", st.Precision)
+	}
+}
+
+func TestDeleteSAM3ModelsClearsStateAndReportsLockedRuntime(t *testing.T) {
+	const w, h = 400, 300
+	rect := segment.RotatedRect{Center: segment.Point{X: 200, Y: 150}, Width: 180, Height: 140}
+	eng := &fakeSAM3Engine{
+		ready:       true,
+		orientReady: true,
+		device:      "DirectML",
+		precision:   "q8",
+		cachedBytes: 912 * 1024 * 1024,
+		deleteResult: sam3.DeleteResult{
+			RemovedBytes:   878 * 1024 * 1024,
+			RemainingBytes: 34 * 1024 * 1024,
+			RuntimeLocked:  true,
+		},
+		instances: []segment.Instance{
+			{Label: "photo", Score: 0.9, Grid: makeRectGrid(100, 75, w, h, rect)},
+		},
+	}
+	a := newSAM3TestApp(w, h, eng)
+	if _, err := a.SAM3Detect(SAM3DetectRequest{Prompts: []string{"photo"}, Confidence: 0.5}); err != nil {
+		t.Fatalf("SAM3Detect: %v", err)
+	}
+	if len(a.sam3.objects) != 1 {
+		t.Fatalf("expected 1 cached object")
+	}
+
+	res, err := a.DeleteSAM3Models()
+	if err != nil {
+		t.Fatalf("DeleteSAM3Models: %v", err)
+	}
+	if eng.deleteCalls != 1 {
+		t.Fatalf("deleteCalls = %d, want 1", eng.deleteCalls)
+	}
+	if len(a.sam3.objects) != 0 {
+		t.Fatalf("DeleteSAM3Models must clear cached detections")
+	}
+	if !res.RuntimeLocked || res.RemovedBytes <= 0 || res.RemainingBytes <= 0 {
+		t.Fatalf("unexpected SAM3DeleteResult: %+v", res)
+	}
+	if !strings.Contains(res.Message, "locked") {
+		t.Fatalf("expected locked-runtime notice in message, got %q", res.Message)
+	}
+	st := a.SAM3Status()
+	if st.Ready || st.Loaded || st.OrientReady {
+		t.Fatalf("expected Ready/Loaded/OrientReady=false after delete, got %+v", st)
 	}
 }
 

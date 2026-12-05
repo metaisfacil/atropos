@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -960,4 +961,115 @@ func (r *httpRangeReader) ReadAt(p []byte, off int64) (int, error) {
 		return int(n), io.EOF
 	}
 	return int(n), nil
+}
+
+// DeleteResult summarizes an on-disk SAM3 asset cleanup pass.
+type DeleteResult struct {
+	RemovedBytes   int64
+	RemainingBytes int64
+	RuntimeLocked  bool
+}
+
+func resolveCacheDir(cfg Config) (string, error) {
+	if dir := strings.TrimSpace(cfg.Dir); dir != "" {
+		return dir, nil
+	}
+	return DefaultDir()
+}
+
+// CachedBytes returns the total size in bytes of files stored under the SAM3
+// models and runtime subdirectories of cfg's cache directory.
+func CachedBytes(cfg Config) int64 {
+	dir, err := resolveCacheDir(cfg)
+	if err != nil || dir == "" {
+		return 0
+	}
+	var total int64
+	for _, sub := range []string{"models", "runtime"} {
+		root := filepath.Join(dir, sub)
+		_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return nil
+			}
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+			return nil
+		})
+	}
+	return total
+}
+
+func removeAssetSubtree(root string) (removed, remaining int64, firstErr error) {
+	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+		return 0, 0, nil
+	}
+	var dirs []string
+	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		var size int64
+		if info, infoErr := d.Info(); infoErr == nil {
+			size = info.Size()
+		}
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			remaining += size
+			if firstErr == nil {
+				firstErr = rmErr
+			}
+		} else {
+			removed += size
+		}
+		return nil
+	})
+	if walkErr != nil && firstErr == nil {
+		firstErr = walkErr
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
+	}
+	return removed, remaining, firstErr
+}
+
+// DeleteAssets removes locally cached SAM3 model weights, tokenizer files,
+// auto-rotation models, and ONNX Runtime libraries from cfg's cache directory.
+// Callers should close any open Model / Orienter sessions first so model files
+// are unlocked. If the OS keeps loaded runtime shared libraries locked (such as
+// onnxruntime.dll on Windows), model files are still removed and RuntimeLocked
+// is reported as true without failing the cleanup.
+func DeleteAssets(cfg Config) (DeleteResult, error) {
+	dir, err := resolveCacheDir(cfg)
+	if err != nil {
+		return DeleteResult{}, fmt.Errorf("resolve SAM3 cache directory: %w", err)
+	}
+	var res DeleteResult
+	modRemoved, modRemaining, modErr := removeAssetSubtree(filepath.Join(dir, "models"))
+	res.RemovedBytes += modRemoved
+	res.RemainingBytes += modRemaining
+
+	rtRemoved, rtRemaining, rtErr := removeAssetSubtree(filepath.Join(dir, "runtime"))
+	res.RemovedBytes += rtRemoved
+	res.RemainingBytes += rtRemaining
+	if rtRemaining > 0 || rtErr != nil {
+		res.RuntimeLocked = true
+	}
+
+	// Remove the cache directory itself only if completely empty.
+	_ = os.Remove(dir)
+
+	if modErr != nil {
+		return res, fmt.Errorf("removing SAM3 models: %w", modErr)
+	}
+	return res, nil
 }

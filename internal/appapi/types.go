@@ -325,6 +325,9 @@ type SAM3Status struct {
 	// Device is the execution provider of the loaded models ("DirectML",
 	// "CUDA", "CPU"), empty until loaded.
 	Device string `json:"device,omitempty"`
+	// Precision is the configured SAM3 model quantization ("q4f16", "q8",
+	// "fp16", "fp32").
+	Precision string `json:"precision,omitempty"`
 	// Dir is the asset directory.
 	Dir string `json:"dir"`
 	// Missing lists files that still need downloading and MissingBytes their
@@ -335,6 +338,17 @@ type SAM3Status struct {
 	// (text detector, textline and document orientation classifiers) are on disk.
 	OrientReady        bool  `json:"orientReady"`
 	OrientMissingBytes int64 `json:"orientMissingBytes,omitempty"`
+	// CachedBytes is the total size in bytes of cached SAM3 models and runtime
+	// files currently present on disk (across all quantizations).
+	CachedBytes int64 `json:"cachedBytes,omitempty"`
+}
+
+// SAM3DeleteResult summarizes deleting locally cached SAM3 models and runtime files.
+type SAM3DeleteResult struct {
+	RemovedBytes   int64  `json:"removedBytes"`
+	RemainingBytes int64  `json:"remainingBytes,omitempty"`
+	RuntimeLocked  bool   `json:"runtimeLocked,omitempty"`
+	Message        string `json:"message,omitempty"`
 }
 
 // SAM3Progress is a snapshot of the running SAM3 download or detection.
@@ -487,6 +501,7 @@ type AllSettings struct {
 	SAM3NonRectMargin float64 `json:"sam3NonRectMargin"` // non-rectangular / disc crop margin, percent per side (0–15)
 	SAM3AutoRotate    bool    `json:"sam3AutoRotate"`    // auto-rotate discs by text & rects upright
 	SAM3AutoDetect    bool    `json:"sam3AutoDetect"`    // auto-detect objects when an image is loaded
+	SAM3Precision     string  `json:"sam3Precision"`     // model quantization: "q4f16", "q8", "fp16", "fp32"
 	AppVersion        string  `json:"appVersion"`
 	Initialized               bool   `json:"-"`
 }

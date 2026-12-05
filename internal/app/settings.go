@@ -27,6 +27,7 @@ func (a *App) applyBackendSettingsLocked(s AllSettings) {
 	}
 	a.discCenterCutout = s.DiscCenterCutout
 	a.discCutoutPercent = s.DiscCutoutPercent
+	a.sam3Precision = s.SAM3Precision
 }
 
 // GetAllSettings reads the settings file and returns its contents.
@@ -59,6 +60,7 @@ func (a *App) GetAllSettings() AllSettings {
 		SAM3NonRectMargin:         defaultSAM3NonRectMarginPct,
 		SAM3AutoRotate:            false,
 		SAM3AutoDetect:            false,
+		SAM3Precision:             normalizeSAM3Precision(a.sam3Precision),
 		Initialized:               false,
 	}
 	a.touchupMu.Unlock()
@@ -80,6 +82,9 @@ func (a *App) GetAllSettings() AllSettings {
 	a.touchupMu.Lock()
 	a.applyBackendSettingsLocked(s)
 	a.touchupMu.Unlock()
+	if a.sam3.engine != nil {
+		a.sam3.engine.SetPrecision(s.SAM3Precision)
+	}
 	s.Initialized = true
 	a.logf("GetAllSettings: loaded from %s", path)
 	return s
@@ -127,13 +132,24 @@ func sanitizeSettings(s AllSettings) AllSettings {
 	} else {
 		s.SAM3NonRectMargin = math.Round(s.SAM3NonRectMargin*2) / 2
 	}
+	s.SAM3Precision = normalizeSAM3Precision(s.SAM3Precision)
 	return s
+}
+
+func normalizeSAM3Precision(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "q4f16", "q8", "fp16", "fp32":
+		return strings.ToLower(strings.TrimSpace(p))
+	default:
+		return defaultSAM3Precision
+	}
 }
 
 const (
 	defaultSAM3PromptsSetting   = "photo, document, card, booklet, leaflet, disc"
 	defaultSAM3ConfidencePct    = 50
 	defaultSAM3NonRectMarginPct = 2.0
+	defaultSAM3Precision        = "q8"
 )
 
 // SaveAllSettings writes the provided settings to the shared JSON file and
@@ -144,12 +160,17 @@ func (a *App) SaveAllSettings(s AllSettings) error {
 
 	a.touchupMu.Lock()
 	discChanged := a.discCenterCutout != s.DiscCenterCutout || a.discCutoutPercent != s.DiscCutoutPercent
+	sam3PrecChanged := normalizeSAM3Precision(a.sam3Precision) != s.SAM3Precision
 	a.touchupMu.Unlock()
 
 	// Disc parameter edits branch redo; history synchronization supplies the
 	// parameters already restored in the backend and keeps redo intact.
 	if discChanged {
 		a.cancelTouchup()
+	}
+	if sam3PrecChanged {
+		a.CancelSAM3()
+		a.clearSAM3Detections()
 	}
 
 	// Apply backend-relevant fields immediately under touchupMu.
@@ -159,6 +180,9 @@ func (a *App) SaveAllSettings(s AllSettings) error {
 	}
 	a.applyBackendSettingsLocked(s)
 	a.touchupMu.Unlock()
+	if a.sam3.engine != nil {
+		a.sam3.engine.SetPrecision(s.SAM3Precision)
+	}
 
 	// Persist to file.
 	path, err := settingsFilePath()

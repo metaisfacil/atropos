@@ -35,6 +35,9 @@ const (
 type confirmDialogState struct {
 	Title       string
 	Message     string
+	DetailLabel string
+	Detail      string
+	Note        string
 	YesLabel    string
 	NoLabel     string
 	CancelLabel string

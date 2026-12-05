@@ -30,6 +30,17 @@ func openSystemURL(url string) error {
 	return cmd.Start()
 }
 
+func openSystemFolder(dir string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", dir)
+	default:
+		cmd = exec.Command("xdg-open", dir)
+	}
+	return cmd.Start()
+}
+
 func querySpatialKeyLabels() map[string]string {
 	return defaultSpatialKeyLabels()
 }

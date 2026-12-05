@@ -156,7 +156,7 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 	}
 	if e.optionsOpen {
 		if ke.Name == key.NameEscape {
-			e.optionsOpen = false
+			e.optionsState.close(e)
 		}
 		return
 	}
