@@ -3,8 +3,10 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // settingsFilePath returns the path to the shared settings JSON file.
@@ -51,6 +53,12 @@ func (a *App) GetAllSettings() AllSettings {
 		TouchupRemainsActive:      true,
 		StraightEdgeRemainsActive: true,
 		AutoDetectOnModeSwitch:    true,
+		SAM3Prompts:               defaultSAM3PromptsSetting,
+		SAM3Confidence:            defaultSAM3ConfidencePct,
+		SAM3Margin:                0,
+		SAM3NonRectMargin:         defaultSAM3NonRectMarginPct,
+		SAM3AutoRotate:            false,
+		SAM3AutoDetect:            false,
 		Initialized:               false,
 	}
 	a.touchupMu.Unlock()
@@ -105,8 +113,28 @@ func sanitizeSettings(s AllSettings) AllSettings {
 	if s.CornerMinDistance < 1 || s.CornerMinDistance > 200 {
 		s.CornerMinDistance = 100
 	}
+	if strings.TrimSpace(s.SAM3Prompts) == "" {
+		s.SAM3Prompts = defaultSAM3PromptsSetting
+	}
+	if s.SAM3Confidence < 5 || s.SAM3Confidence > 95 {
+		s.SAM3Confidence = defaultSAM3ConfidencePct
+	}
+	if s.SAM3Margin < -50 || s.SAM3Margin > 200 {
+		s.SAM3Margin = 0
+	}
+	if math.IsNaN(s.SAM3NonRectMargin) || math.IsInf(s.SAM3NonRectMargin, 0) || s.SAM3NonRectMargin < 0 || s.SAM3NonRectMargin > 15 {
+		s.SAM3NonRectMargin = defaultSAM3NonRectMarginPct
+	} else {
+		s.SAM3NonRectMargin = math.Round(s.SAM3NonRectMargin*2) / 2
+	}
 	return s
 }
+
+const (
+	defaultSAM3PromptsSetting   = "photo, document, card, booklet, leaflet, disc"
+	defaultSAM3ConfidencePct    = 50
+	defaultSAM3NonRectMarginPct = 2.0
+)
 
 // SaveAllSettings writes the provided settings to the shared JSON file and
 // also applies the backend-relevant fields to the in-memory App state so they

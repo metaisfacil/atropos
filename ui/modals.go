@@ -200,6 +200,9 @@ func (e *EditorUI) layoutModals(gtx layout.Context) {
 	if e.resizeOpen {
 		e.layoutResizeModal(gtx)
 	}
+	if e.sam3PickerOpen {
+		e.layoutSAM3PickerModal(gtx)
+	}
 	if e.aboutOpen {
 		e.layoutAboutModal(gtx)
 	}

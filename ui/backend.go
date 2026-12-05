@@ -46,6 +46,14 @@ type DustRemovalRequest = appapi.DustRemovalRequest
 type LineAddRequest = appapi.LineAddRequest
 type NormalCropRequest = appapi.NormalCropRequest
 
+type SAM3Status = appapi.SAM3Status
+type SAM3Progress = appapi.SAM3Progress
+type SAM3DetectRequest = appapi.SAM3DetectRequest
+type SAM3DetectResult = appapi.SAM3DetectResult
+type SAM3Object = appapi.SAM3Object
+type SAM3Point = appapi.SAM3Point
+type SAM3CropRequest = appapi.SAM3CropRequest
+
 type TouchUpPoint = appapi.TouchUpPoint
 type TouchUpStrokeRequest = appapi.TouchUpStrokeRequest
 type touchUpDoneEvent = appapi.TouchUpDoneEvent
@@ -113,6 +121,12 @@ type StateSnapshot struct {
 	CalibrationOpen    bool
 	CalibrationPreview string
 	CalibrationDims    image.Point
+	SAM3ObjectCount    int
+	SAM3PickerOpen     bool
+	SAM3Detecting      bool
+	SAM3AutoRotate     bool
+	SAM3AutoDetect     bool
+	SAM3SettingsOpen   bool
 }
 
 // Backend defines the image-processing and host-dialog operations required by EditorUI.
@@ -159,6 +173,16 @@ type Backend interface {
 	ClearLines() (*ProcessResult, error)
 	NormalCrop(req NormalCropRequest) (*ProcessResult, error)
 	ResetNormal() (*ProcessResult, error)
+
+	// SAM3 crop mode. SAM3Detect may run for minutes (first-use download);
+	// CancelSAM3 and SAM3Progress are safe to call from the UI goroutine
+	// while it runs.
+	SAM3Status() SAM3Status
+	SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error)
+	SAM3Crop(req SAM3CropRequest) (*ProcessResult, error)
+	ResetSAM3() (*ProcessResult, error)
+	CancelSAM3() bool
+	SAM3Progress() SAM3Progress
 
 	Undo() (*ProcessResult, error)
 	Redo() (*ProcessResult, error)

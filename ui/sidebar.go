@@ -110,6 +110,7 @@ func (e *EditorUI) layoutModeTabs(gtx layout.Context) layout.Dimensions {
 		{"disc", "Disc", "Switch to Disc mode (circular crop & level)", &e.btnModeDisc},
 		{"line", "Line", "Switch to Line mode (draw 4 edges)", &e.btnModeLine},
 		{"normal", "Normal", "Switch to Normal mode (rectangular crop)", &e.btnModeNormal},
+		{"sam3", "SAM3", "Switch to SAM3 mode (automatic object segmentation)", &e.btnModeSAM3},
 	}
 
 	preBusy := e.isBusy()
@@ -132,7 +133,7 @@ func (e *EditorUI) layoutModeTabs(gtx layout.Context) layout.Dimensions {
 			})
 		}))
 	}
-	return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(6)}.Layout(gtx, children...)
+	return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(4)}.Layout(gtx, children...)
 }
 
 func (e *EditorUI) layoutMiddleModeArea(gtx layout.Context) layout.Dimensions {
@@ -181,6 +182,8 @@ func (e *EditorUI) layoutActiveModePanel(gtx layout.Context) layout.Dimensions {
 		return e.layoutLinePanel(gtx)
 	case "normal":
 		return e.layoutNormalPanel(gtx)
+	case "sam3":
+		return e.layoutSAM3Panel(gtx)
 	default:
 		return layout.Dimensions{}
 	}
@@ -464,6 +467,8 @@ func (e *EditorUI) canResetMode() bool {
 		return len(e.lines) > 0
 	case "normal":
 		return e.normalRect != nil
+	case "sam3":
+		return len(e.sam3Objects) > 0
 	}
 	return false
 }
@@ -502,6 +507,19 @@ func (e *EditorUI) layoutActionButtons(gtx layout.Context) layout.Dimensions {
 			return e.tooltips.Wrap(gtx, "btn_normal_crop", "Crop image to selected rectangle (Enter)", func(gtx layout.Context) layout.Dimensions {
 				st := defaultButtonStyle(btnPrimary, "Crop")
 				st.Enabled = e.imageLoaded && !busy && e.normalRect != nil && !e.cropSkipped
+				return layoutButton(gtx, e.th, &e.btnPrimaryAction, st)
+			})
+		}))
+	} else if e.mode == "sam3" {
+		canDetect := e.imageLoaded && !busy && !e.cropSkipped && !e.canRecrop
+		if e.btnPrimaryAction.Clicked(gtx) && canDetect {
+			e.handleSAM3Detect()
+		}
+		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return e.tooltips.Wrap(gtx, "btn_sam3_detect", "Segment foreground objects with SAM3 (Enter)", func(gtx layout.Context) layout.Dimensions {
+				st := defaultButtonStyle(btnPrimary, "Detect")
+				st.Loading = e.sam3Detecting
+				st.Enabled = canDetect
 				return layoutButton(gtx, e.th, &e.btnPrimaryAction, st)
 			})
 		}))

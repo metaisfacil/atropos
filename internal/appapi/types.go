@@ -315,6 +315,108 @@ type NormalCropRequest struct {
 	Y2 int `json:"y2"`
 }
 
+// SAM3Status reports whether the SAM3 runtime and models are available.
+type SAM3Status struct {
+	// Ready is true when the ONNX Runtime library and every model file are
+	// present on disk.
+	Ready bool `json:"ready"`
+	// Loaded is true once the models are in memory.
+	Loaded bool `json:"loaded"`
+	// Device is the execution provider of the loaded models ("DirectML",
+	// "CUDA", "CPU"), empty until loaded.
+	Device string `json:"device,omitempty"`
+	// Dir is the asset directory.
+	Dir string `json:"dir"`
+	// Missing lists files that still need downloading and MissingBytes their
+	// approximate total size.
+	Missing      []string `json:"missing,omitempty"`
+	MissingBytes int64    `json:"missingBytes,omitempty"`
+	// OrientReady is true when the optional auto-rotation ONNX models
+	// (text detector, textline and document orientation classifiers) are on disk.
+	OrientReady        bool  `json:"orientReady"`
+	OrientMissingBytes int64 `json:"orientMissingBytes,omitempty"`
+}
+
+// SAM3Progress is a snapshot of the running SAM3 download or detection.
+type SAM3Progress struct {
+	Active bool   `json:"active"`
+	Stage  string `json:"stage"`
+	Done   int64  `json:"done"`
+	Total  int64  `json:"total"` // 0 = indeterminate
+}
+
+// SAM3DetectRequest runs SAM3 text-prompted segmentation on the working image.
+type SAM3DetectRequest struct {
+	// Prompts are the object text prompts; empty selects the defaults.
+	Prompts []string `json:"prompts"`
+	// Confidence is the minimum detection score in (0, 1); 0 selects 0.5.
+	Confidence float64 `json:"confidence"`
+	// AllowDownload permits downloading missing runtime/model files.
+	AllowDownload bool `json:"allowDownload"`
+	// AutoRotate, when true alongside AllowDownload, also ensures the optional
+	// auto-rotation models are downloaded during the same confirmation pass.
+	AutoRotate bool `json:"autoRotate,omitempty"`
+}
+
+// SAM3Point is an image-space coordinate in continuous pixel-edge space.
+type SAM3Point struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// SAM3Object is one distinct object found by SAM3Detect.
+type SAM3Object struct {
+	Index  int      `json:"index"`
+	Label  string   `json:"label"`
+	Labels []string `json:"labels,omitempty"`
+	Score  float64  `json:"score"`
+	// Corners are the crop rectangle corners in image space, in output order
+	// (they become the top-left, top-right, bottom-right and bottom-left
+	// corners of the deskewed crop).
+	Corners [4]SAM3Point `json:"corners"`
+	// Hull is the convex outline of the object's mask.
+	Hull []SAM3Point `json:"hull,omitempty"`
+	// Angle is the deskew rotation in degrees (0 = no rotation).
+	Angle float64 `json:"angle"`
+	// Width/Height are the size of the deskewed crop without margin.
+	Width  int `json:"width"`
+	Height int `json:"height"`
+	// NonRectangular is true for discs, irregular shapes, and holed objects
+	// that use the non-rectangular percentage margin and text-line rotation.
+	NonRectangular bool `json:"nonRectangular,omitempty"`
+	// Thumbnail is a small preview of the deskewed crop for the picker.
+	Thumbnail *image.NRGBA `json:"-"`
+}
+
+// SAM3DetectResult lists the objects found in the working image.
+type SAM3DetectResult struct {
+	Objects []SAM3Object `json:"objects"`
+	Message string       `json:"message"`
+	Device  string       `json:"device,omitempty"`
+	// Cached is true when the result was reused from an earlier detection on
+	// the same image with the same parameters.
+	Cached bool `json:"cached,omitempty"`
+}
+
+// SAM3CropRequest commits the deskewed crop of one detected object.
+type SAM3CropRequest struct {
+	Index int `json:"index"`
+	// Margin grows (positive) or shrinks (negative) every side of a
+	// rectangular crop (booklets, cards, photos), in source pixels.
+	Margin int `json:"margin"`
+	// NonRectMarginPct adds per-side percentage padding around non-rectangular
+	// or holed objects (discs, irregular cutouts, cassettes), independent of
+	// Margin (default 2%).
+	NonRectMarginPct float64 `json:"nonRectMarginPct,omitempty"`
+	// AutoRotate runs orientation detection before cropping: text-line angle +
+	// 0°/180° flip for non-rectangular / clipped objects (such as discs), and
+	// 0°/90°/180°/270° upright classification for rectangular objects.
+	AutoRotate bool `json:"autoRotate,omitempty"`
+	// AllowDownload permits downloading missing auto-rotation models when
+	// AutoRotate is true.
+	AllowDownload bool `json:"allowDownload,omitempty"`
+}
+
 // TouchUpPoint is an image-space point in a touch-up brush stroke.
 type TouchUpPoint struct {
 	X float64 `json:"x"`
@@ -378,7 +480,14 @@ type AllSettings struct {
 	TouchupRemainsActive      bool   `json:"touchupRemainsActive"`
 	StraightEdgeRemainsActive bool   `json:"straightEdgeRemainsActive"`
 	AutoDetectOnModeSwitch    bool   `json:"autoDetectOnModeSwitch"`
-	AppVersion                string `json:"appVersion"`
+	// SAM3 crop mode
+	SAM3Prompts       string  `json:"sam3Prompts"`       // comma-separated object prompts
+	SAM3Confidence    int     `json:"sam3Confidence"`    // detection score threshold, percent (5–95)
+	SAM3Margin        int     `json:"sam3Margin"`        // rectangular crop margin in source pixels (-50–200)
+	SAM3NonRectMargin float64 `json:"sam3NonRectMargin"` // non-rectangular / disc crop margin, percent per side (0–15)
+	SAM3AutoRotate    bool    `json:"sam3AutoRotate"`    // auto-rotate discs by text & rects upright
+	SAM3AutoDetect    bool    `json:"sam3AutoDetect"`    // auto-detect objects when an image is loaded
+	AppVersion        string  `json:"appVersion"`
 	Initialized               bool   `json:"-"`
 }
 

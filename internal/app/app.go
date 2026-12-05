@@ -191,6 +191,10 @@ type App struct {
 	compositorMu      sync.Mutex
 	compositorResult  *image.NRGBA
 	compositorOverlay *compositor.OverlaySession
+
+	// SAM3 crop mode: engine, cancellation, progress and detection cache
+	// (see sam3.go).
+	sam3 sam3State
 }
 
 const (
@@ -233,7 +237,7 @@ type Options struct {
 	Version string
 	// LaunchFile is an image path passed on the command line.
 	LaunchFile string
-	// LaunchMode is "corner", "disc", "line", "normal", or empty.
+	// LaunchMode is "corner", "disc", "line", "normal", "sam3", or empty.
 	LaunchMode string
 	// PostSaveCmd overrides persisted settings and runs after a successful
 	// save ({path} placeholder allowed).

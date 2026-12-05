@@ -100,6 +100,8 @@ type viewportVisualState struct {
 	Lines                     []lineI
 	LineDragKind              string
 	LineStartImg              *image.Point
+	SAM3Objects               []SAM3Object
+	SAM3HoverIdx              int
 	CtrlDragActive            bool
 	ShiftDragActive           bool
 	OverlayStroke             []f32.Point // normalized [0..1] points for Compositor overlay
@@ -1354,6 +1356,60 @@ func drawCanvasGuides(gtx layout.Context, th *material.Theme, visual viewportVis
 			}
 			b := f32.Pt(float32(info.StageX)+visual.DragCurrent.X, float32(info.StageY)+visual.DragCurrent.Y)
 			drawStrokeLine(ops, a, b, 2, colGreen)
+		}
+	}
+
+	// 7b. SAM3 detected object polygons, deskew boxes, and number pills
+	if visual.Mode == "sam3" && len(visual.SAM3Objects) > 0 {
+		for i, obj := range visual.SAM3Objects {
+			col := sam3ColorFor(i)
+			hovered := i == visual.SAM3HoverIdx
+			fillAlpha := uint8(42)
+			strokeW := float32(2)
+			if hovered {
+				fillAlpha = 92
+				strokeW = 3
+			}
+			if len(obj.Hull) >= 3 {
+				hullPts := make([]f32.Point, len(obj.Hull))
+				for j, pt := range obj.Hull {
+					hullPts[j] = toCanvas(float32(pt.X), float32(pt.Y))
+				}
+				drawFilledPolygon(ops, hullPts, color.NRGBA{R: col.R, G: col.G, B: col.B, A: fillAlpha})
+				drawStrokePolygon(ops, hullPts, strokeW, col)
+			}
+			quad := make([]f32.Point, 4)
+			for j := 0; j < 4; j++ {
+				quad[j] = toCanvas(float32(obj.Corners[j].X), float32(obj.Corners[j].Y))
+			}
+			if hovered {
+				drawStrokePolygon(ops, quad, 2.5, colWhite)
+			} else {
+				drawDashedPolyline(ops, quad, true, 1.5, 6, 4, color.NRGBA{R: 255, G: 255, B: 255, A: 200})
+			}
+
+			label := fmt.Sprintf("#%d", i+1)
+			if obj.Label != "" {
+				label += " " + obj.Label
+			}
+			center := toCanvas(formatSAM3Center(obj.Corners).X, formatSAM3Center(obj.Corners).Y)
+			call, textSz := measureOverlayLabel(gtx, th, unit.Sp(12), label, font.Bold, colWhite)
+			padX := gtx.Dp(7)
+			boxW := textSz.X + padX*2
+			boxH := max(gtx.Dp(22), textSz.Y+gtx.Dp(6))
+			ox := int(math.Round(float64(center.X))) - boxW/2
+			oy := int(math.Round(float64(center.Y))) - boxH/2
+			off := op.Offset(image.Pt(ox, oy)).Push(ops)
+			pillBg := color.NRGBA{R: 15, G: 23, B: 42, A: 215}
+			if hovered {
+				pillBg = color.NRGBA{R: col.R, G: col.G, B: col.B, A: 235}
+			}
+			fillRRect(ops, image.Rectangle{Max: image.Pt(boxW, boxH)}, gtx.Dp(5), pillBg)
+			strokeRRect(ops, image.Rectangle{Max: image.Pt(boxW, boxH)}, gtx.Dp(5), 1.5, col)
+			to := op.Offset(image.Pt(padX, (boxH-textSz.Y)/2)).Push(ops)
+			call.Add(ops)
+			to.Pop()
+			off.Pop()
 		}
 	}
 

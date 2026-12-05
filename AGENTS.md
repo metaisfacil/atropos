@@ -7,11 +7,11 @@ This file is the agent-facing contract for the Atropos codebase. Read it first b
 - `originalImage` is immutable after load.
 - `SaveImage` reads only `warpedImage`.
 - `workingImage()` must be used for pre-warp paths; do not read `warpedImage` directly.
-- The four modes are mutually exclusive; they are not a pipeline.
-- Any reset/load path that clears image state must also cancel in-flight touch-up.
+- The five modes (Corner, Disc, Line, Normal, SAM3) are mutually exclusive; they are not a pipeline.
+- Any reset/load path that clears image state must also cancel in-flight touch-up and SAM3 detection.
 - Any reset/load path that clears image state must also clear `descreenBaseImage` and `descreenResultImage`.
-- Any reset/load path that clears image state must also null `cornerEntry` (see `resetImageState`).
-- Leaving corner mode must call `CancelCornerDetect()` and increment `detectGen` before queuing backend work.
+- Any reset/load path that clears image state must also null `cornerEntry` and `sam3Entry` (see `resetImageState`).
+- Leaving corner mode must call `CancelCornerDetect()` and increment `detectGen` before queuing backend work; leaving SAM3 mode must cancel any in-flight SAM3 detection via `CancelSAM3()` and increment `sam3Gen`.
 - Any committing operation must preserve undo behavior and mode invariants.
 - Corner Calibration loads must remain isolated: never mutate the active image
   state or register calibration scans in the main `previewAssets` store.
@@ -34,7 +34,7 @@ Understand the image fields before editing anything:
 
 ## Mode Model
 
-Corner, Disc, Line, and Normal modes are independent entry points into the same scan. Switching modes always resets warp state. A user may crop one object, save, then switch to a different mode on the same scan.
+Corner, Disc, Line, Normal, and SAM3 modes are independent entry points into the same scan. Switching modes always resets warp state. A user may crop one object, save, then switch to a different mode on the same scan.
 
 Mode switching must:
 1. cancel any in-flight touch-up
@@ -103,13 +103,14 @@ Key files:
 - `ui/platform_windows.go`, `ui/platform_other.go` — OS window icon, `WM_DROPFILES` drag-and-drop, external URL launch, spatial keyboard layout map
 - `ui/theme.go`, `ui/widgets.go` — color palette, theme, buttons, commit-on-release sliders, delayed tooltips (1 s hover), dropdowns, inputs, animated accordions
 - `ui/viewport.go` — GPU image viewport renderer, LRU `paint.ImageOp` cache, async region downsampler, scrollbars, live disc transform, vector guides
-- `ui/canvas_input.go` — pointer hit testing and drag state machines across all 4 modes, adjustments marquee, touch-up brush, and straight edge
+- `ui/canvas_input.go` — pointer hit testing and drag state machines across all 5 modes, adjustments marquee, touch-up brush, and straight edge
 - `ui/disc_shift_live.go`, `ui/disc_shift_session.go` — live disc Ctrl+drag preview (content moves under a fixed vignette): rendering, and the multi-drag session lifecycle plus background prewarm
 - `ui/shortcuts.go` — global/modal keyboard shortcuts and optimistic W/A/S/D crop helpers
 - `ui/controller.go` — `EditorUI` state machine, sequential `backendJobs` worker, UI queue, mode switching, undo/redo, save/close orchestration
 - `ui/sidebar.go`, `ui/adjustments.go`, `ui/statusbar.go` — resizable sidebar, mode panels, adjustments panel, toolbar, status bar, loading overlay
 - `ui/modals.go`, `ui/options.go` — Error, Confirmation, About, Resize, and 6-tab Options modals
 - `ui/compositor.go`, `ui/calibration.go` — Image Compositor (stitch + repeated-scan overlay) and isolated Corner Calibration modals
+- `ui/sam3.go` — SAM3 mode sidebar panel, download confirmation, progress card, multi-object picker modal, and canvas polygon hit-testing
 - `assets_embed.go` — embedded `build/appicon.png` window & About dialog icon
 
 ## Where to Look
@@ -123,6 +124,10 @@ Key files:
 - `internal/app/disc_edit.go` — post-disc edits applied to the disc source (`discSourceMap`, edit region, rotated selections, output scale)
 - `internal/app/normal.go` — normal rectangle crop
 - `internal/app/line.go` — line mode / quadrilateral crop
+- `internal/app/sam3.go`, `internal/app/sam3_engine.go` — SAM3 crop mode backend, detection cache, deskew crop commit, and ONNX Runtime adapter
+- `internal/onnxrt/` — cgo-free dynamic ONNX Runtime C API binding (`LoadLibraryEx`/`syscall.SyscallN` on Windows, `purego` elsewhere)
+- `internal/sam3/` — in-process SAM3 ("sam3-image") inference, optional auto-rotation (PP-OCRv6 DBNet text detector + PP-LCNet textline/doc orientation classifiers), CLIP BPE tokenizer, and HTTP Range asset downloader
+- `internal/segment/` — state-free mask post-processing (IoU merge, speck filtering, convex hull, minimum-area deskew rectangle, rotated crop)
 - `internal/app/touchup.go`, `internal/app/iopaint.go`, `internal/patchmatch/` — touch-up pipeline
 - `internal/app/compositor.go`, `internal/compositor/` — stitching & overlay feature
 - `internal/app/calibration.go` — isolated corner-calibration backend

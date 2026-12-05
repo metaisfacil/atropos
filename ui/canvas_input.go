@@ -325,6 +325,16 @@ func (e *EditorUI) resolveCanvasCursor(gtx layout.Context) pointer.Cursor {
 				return pointer.CursorAllScroll
 			}
 		}
+		if e.mode == "sam3" && !e.useTouchupTool && !e.cropSkipped && !e.canRecrop && !e.adjustmentToolReady() && len(e.sam3Objects) > 0 {
+			imgPt := displayToImage(float64(dp.X), float64(dp.Y), e.realImageDims, info.StageWidth, info.StageHeight)
+			if hitTestSAM3Object(e.sam3Objects, imgPt) >= 0 {
+				return pointer.CursorPointer
+			}
+			return pointer.CursorDefault
+		}
+	}
+	if e.mode == "sam3" && !e.useTouchupTool && !e.adjustmentToolReady() {
+		return pointer.CursorDefault
 	}
 	return pointer.CursorCrosshair
 }
@@ -338,6 +348,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 	e.mousePos = dispPos
 	if pe.Kind == pointer.Leave {
 		e.hoverDispPos = nil
+		e.sam3HoverIdx = -1
 		if e.useTouchupTool && e.touchupResize == nil {
 			e.touchupCursor = nil
 		}
@@ -501,6 +512,18 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			return
 		}
 
+		if e.mode == "sam3" && !e.useTouchupTool && !e.adjustmentToolReady() {
+			if e.cropSkipped || e.canRecrop || len(e.sam3Objects) == 0 {
+				return
+			}
+			imgPt := displayToImage(float64(dispPos.X), float64(dispPos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
+			if idx := hitTestSAM3Object(e.sam3Objects, imgPt); idx >= 0 {
+				gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
+				e.sam3MouseDownIdx = idx
+			}
+			return
+		}
+
 		if e.useTouchupTool {
 			imgPt := displayToImage(float64(dispPos.X), float64(dispPos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
 			if e.adjustmentSelectionActive && e.adjustmentRect != nil && !isPointInRectI(*e.adjustmentRect, imgPt) {
@@ -606,6 +629,14 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 		}
 		if e.useTouchupTool {
 			updateTouchupCursor(false)
+		}
+		if e.mode == "sam3" && !e.useTouchupTool && !e.cropSkipped && !e.canRecrop && !e.adjustmentToolReady() && len(e.sam3Objects) > 0 {
+			if insideImage {
+				imgPt := displayToImage(float64(dispPos.X), float64(dispPos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
+				e.sam3HoverIdx = hitTestSAM3Object(e.sam3Objects, imgPt)
+			} else {
+				e.sam3HoverIdx = -1
+			}
 		}
 		if e.panDrag != nil {
 			maxSX := math.Max(0, info.ContentWidth-float64(info.ViewportW))
@@ -901,6 +932,19 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			return
 		}
 
+		if e.mode == "sam3" && !e.useTouchupTool && !e.adjustmentToolReady() {
+			downIdx := e.sam3MouseDownIdx
+			e.sam3MouseDownIdx = -1
+			if downIdx < 0 || !insideImage || e.cropSkipped || e.canRecrop || len(e.sam3Objects) == 0 {
+				return
+			}
+			imgPt := displayToImage(float64(dispPos.X), float64(dispPos.Y), e.realImageDims, info.StageWidth, info.StageHeight)
+			if hitTestSAM3Object(e.sam3Objects, imgPt) == downIdx {
+				e.handleSAM3Crop(downIdx)
+			}
+			return
+		}
+
 		if !e.dragging || e.dragStart == nil {
 			e.dragging = false
 			return
@@ -1033,6 +1077,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 
 func (e *EditorUI) cancelActiveCanvasDrag() {
 	e.cornerMouseDown = false
+	e.sam3MouseDownIdx = -1
 	e.touchupDragging = false
 	e.dragging = false
 	e.dragStart = nil

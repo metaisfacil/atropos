@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/png"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -90,6 +91,7 @@ type EditorUI struct {
 
 	transitionGen uint64
 	detectGen     uint64
+	sam3Gen       uint64
 
 	// Image & mode state
 	mode              string
@@ -112,6 +114,11 @@ type EditorUI struct {
 	loadingFull        bool
 	loadingMessage     string
 	detectingCorners   bool
+	sam3Detecting      bool
+	sam3Cropping       bool
+	sam3Progress       SAM3Progress
+	sam3Status         SAM3Status
+	sam3StatusLoaded   bool
 	touchupPending     bool
 	descreenPending    bool
 	dustRemovalPending bool
@@ -178,6 +185,21 @@ type EditorUI struct {
 	normalHandleDrag  string
 	normalMoveDrag    *rectMoveDragState
 
+	// SAM3 crop state
+	sam3Prompts       string
+	sam3Confidence    int
+	sam3Margin        int
+	sam3NonRectMargin float64
+	sam3AutoRotate    bool
+	sam3AutoDetect    bool
+	sam3Objects       []SAM3Object
+	sam3Thumbs       []paint.ImageOp
+	sam3Entry        *sam3EntryCache
+	sam3HoverIdx     int
+	sam3MouseDownIdx int
+	sam3PickerOpen   bool
+	sam3PickerFocus  int
+
 	// Adjustments & selection state
 	useStretch                bool
 	blackPoint                int
@@ -239,10 +261,12 @@ type EditorUI struct {
 	compositorState compositorModalState
 	calibState      calibrationModalState
 
-	errorModalTags   modalLayerTags
-	confirmModalTags modalLayerTags
-	aboutModalTags   modalLayerTags
-	resizeModalTags  modalLayerTags
+	errorModalTags      modalLayerTags
+	confirmModalTags    modalLayerTags
+	aboutModalTags      modalLayerTags
+	resizeModalTags     modalLayerTags
+	sam3PickerModalTags modalLayerTags
+	sam3PickerList      widget.List
 
 	// UI widgets & sidebar layout
 	anyEditorFocused bool
@@ -257,6 +281,21 @@ type EditorUI struct {
 	btnModeDisc   widget.Clickable
 	btnModeLine   widget.Clickable
 	btnModeNormal widget.Clickable
+	btnModeSAM3   widget.Clickable
+
+	sam3PromptsIn        uiTextInput
+	sldSAM3Confidence    uiSlider
+	sldSAM3Margin        uiSlider
+	sldSAM3NonRectMargin uiSlider
+	chkSAM3AutoRotate    widget.Clickable
+	chkSAM3AutoDetect    widget.Clickable
+	accSAM3Settings      uiAccordion
+	accSAM3SettingsOpen  bool
+	btnSAM3Cancel        widget.Clickable
+	btnSAM3OpenPicker  widget.Clickable
+	btnSAM3PickerClose widget.Clickable
+	sam3CardBtns       []widget.Clickable
+	sam3ListBtns       []widget.Clickable
 
 	sldMaxCorners   uiSlider
 	sldQualityLevel uiSlider
@@ -366,6 +405,12 @@ func NewEditorUI(a Backend, win *app.Window, cfg Config) *EditorUI {
 		lineDragKind:      "none",
 		normalDragKind:    "none",
 		adjustmentDragKind: "none",
+		sam3Prompts:         defaultSAM3PromptsText,
+		sam3Confidence:      defaultSAM3ConfPct,
+		sam3NonRectMargin:   defaultSAM3NonRectMarginPct,
+		accSAM3SettingsOpen: true,
+		sam3HoverIdx:        -1,
+		sam3MouseDownIdx:  -1,
 		blackPoint:        0,
 		whitePoint:        255,
 		discBlackPoint:    0,
@@ -446,6 +491,12 @@ func (e *EditorUI) State() StateSnapshot {
 		CalibrationOpen:    e.calibrationOpen,
 		CalibrationPreview: e.calibState.previewURL,
 		CalibrationDims:    e.calibState.dims,
+		SAM3ObjectCount:    len(e.sam3Objects),
+		SAM3PickerOpen:     e.sam3PickerOpen,
+		SAM3Detecting:      e.sam3Detecting,
+		SAM3AutoRotate:     e.sam3AutoRotate,
+		SAM3AutoDetect:     e.sam3AutoDetect,
+		SAM3SettingsOpen:   e.accSAM3SettingsOpen,
 	}
 	if e.cornerEntry != nil {
 		snap.CornerCacheWidth = e.cornerEntry.Width
@@ -603,13 +654,27 @@ func (e *EditorUI) InitOnStartup() {
 	if s.CornerMinDistance > 0 {
 		e.minDistance = s.CornerMinDistance
 	}
+	if strings.TrimSpace(s.SAM3Prompts) != "" {
+		e.sam3Prompts = s.SAM3Prompts
+	}
+	if s.SAM3Confidence >= 5 && s.SAM3Confidence <= 95 {
+		e.sam3Confidence = s.SAM3Confidence
+	}
+	if s.SAM3Margin >= -50 && s.SAM3Margin <= 200 {
+		e.sam3Margin = s.SAM3Margin
+	}
+	if !math.IsNaN(s.SAM3NonRectMargin) && s.SAM3NonRectMargin >= 0 && s.SAM3NonRectMargin <= 15 {
+		e.sam3NonRectMargin = math.Round(s.SAM3NonRectMargin*2) / 2
+	}
+	e.sam3AutoRotate = s.SAM3AutoRotate
+	e.sam3AutoDetect = s.SAM3AutoDetect
 	args := e.app.GetLaunchArgs()
 	e.cliPostSaveCmd = args.PostSaveCommand
 	e.cliPostSaveEnabled = args.PostSaveEnabled
 	e.cliPostSaveExit = args.PostSaveExit
 	if args.Mode != "" {
 		switch strings.ToLower(args.Mode) {
-		case "corner", "disc", "line", "normal":
+		case "corner", "disc", "line", "normal", "sam3":
 			e.mode = strings.ToLower(args.Mode)
 			e.setBackendMode(e.mode)
 		}
@@ -632,6 +697,7 @@ func (e *EditorUI) saveSettings(next AllSettings) {
 func (e *EditorUI) hasOpenModal() bool {
 	return e.errorMessage != "" ||
 		e.confirmDialog != nil ||
+		e.sam3PickerOpen ||
 		e.calibrationOpen ||
 		e.resizeOpen ||
 		e.compositorOpen ||
@@ -643,6 +709,8 @@ func (e *EditorUI) isBusy() bool {
 	return e.loading ||
 		e.loadingFull ||
 		e.detectingCorners ||
+		e.sam3Detecting ||
+		e.sam3Cropping ||
 		e.touchupPending ||
 		e.descreenPending ||
 		e.dustRemovalPending ||
@@ -666,7 +734,7 @@ func (e *EditorUI) postCropAvailable() bool {
 		return e.discActive && e.discRadius > 0
 	case "line":
 		return e.linesProcessed
-	case "normal":
+	case "normal", "sam3":
 		return false
 	}
 	return false
@@ -724,6 +792,7 @@ func (e *EditorUI) setPreview(url string) {
 func (e *EditorUI) beginTransition() uint64 {
 	e.transitionGen++
 	e.detectGen++
+	e.sam3Gen++
 	e.activeTouchupReqID = 0
 	e.cancelActiveCanvasDrag()
 	e.clearDiscShiftLive()
@@ -731,6 +800,12 @@ func (e *EditorUI) beginTransition() uint64 {
 	e.loadingFull = false
 	e.loadingMessage = ""
 	e.detectingCorners = false
+	e.sam3Detecting = false
+	e.sam3Cropping = false
+	e.sam3Progress = SAM3Progress{}
+	e.sam3PickerOpen = false
+	e.sam3HoverIdx = -1
+	e.sam3MouseDownIdx = -1
 	e.touchupPending = false
 	e.descreenPending = false
 	e.dustRemovalPending = false
@@ -741,6 +816,7 @@ func (e *EditorUI) beginTransition() uint64 {
 	if e.app != nil {
 		e.app.CancelTouchup()
 		e.app.CancelCornerDetect()
+		e.app.CancelSAM3()
 	}
 	return e.transitionGen
 }
@@ -779,6 +855,17 @@ func (e *EditorUI) resetImageState(clearCornerCache bool) {
 	e.normalRect = nil
 	e.normalDragKind = "none"
 	e.normalDragPending = false
+
+	e.sam3Objects = nil
+	e.sam3Thumbs = nil
+	e.sam3HoverIdx = -1
+	e.sam3MouseDownIdx = -1
+	e.sam3PickerOpen = false
+	e.sam3PickerFocus = 0
+	if clearCornerCache {
+		e.sam3Entry = nil
+		e.accSAM3SettingsOpen = true
+	}
 
 	e.clearAdjustmentSelection()
 
@@ -1034,6 +1121,10 @@ func (e *EditorUI) applyLoadedImageInfo(info *ImageInfo, gen uint64) {
 	}
 	e.loading = false
 	e.loadingMessage = ""
+	if e.mode == "sam3" && e.sam3AutoDetect {
+		e.handleSAM3Detect()
+		return
+	}
 	e.showStatus("Loaded image")
 }
 
@@ -1089,6 +1180,17 @@ func (e *EditorUI) handleModeSwitch(nextMode string) {
 		e.detectedCornerPts = append([]image.Point(nil), e.cornerEntry.Corners...)
 		e.cornersDetected = true
 	}
+	sam3CacheValid := nextMode == "sam3" &&
+		e.sam3Entry != nil &&
+		len(e.sam3Entry.Objects) > 0 &&
+		strings.TrimSpace(e.sam3Entry.Prompts) == strings.TrimSpace(e.sam3Prompts) &&
+		e.sam3Entry.Confidence == e.sam3Confidence
+	if sam3CacheValid && !hadPostCrop {
+		e.restoreSAM3FromCache()
+		e.accSAM3SettingsOpen = false
+	} else if nextMode == "sam3" && !sam3CacheValid {
+		e.accSAM3SettingsOpen = true
+	}
 
 	e.runBackend(func() {
 		departing := e.getBackendMode()
@@ -1101,6 +1203,8 @@ func (e *EditorUI) handleModeSwitch(nextMode string) {
 			clean, err = e.app.ClearLines()
 		case "normal":
 			clean, err = e.app.ResetNormal()
+		case "sam3":
+			clean, err = e.app.ResetSAM3()
 		default:
 			clean, err = e.app.ResetCorners()
 		}
@@ -1163,6 +1267,10 @@ func (e *EditorUI) handleModeSwitch(nextMode string) {
 			if restoredCorners {
 				e.detectedCornerPts = append([]image.Point(nil), res.Corners...)
 				e.cornersDetected = len(e.detectedCornerPts) > 0
+			}
+			if sam3CacheValid && hadPostCrop {
+				e.restoreSAM3FromCache()
+				e.accSAM3SettingsOpen = false
 			}
 			if res != nil {
 				e.setPreview(res.Preview)
@@ -1713,6 +1821,10 @@ func (e *EditorUI) handleSkipCrop() {
 	e.cornerCount = 0
 	e.lines = nil
 	e.linesProcessed = false
+	e.sam3Objects = nil
+	e.sam3Thumbs = nil
+	e.sam3HoverIdx = -1
+	e.sam3PickerOpen = false
 	e.clearAdjustmentSelection()
 	e.loading = true
 	e.loadingMessage = "Skipping crop…"
@@ -1923,6 +2035,26 @@ func (e *EditorUI) handleResetAction() {
 			res, err := e.app.ResetNormal()
 			e.postUI(func() { applyResetResponse(res, err, false) })
 		})
+	case "sam3":
+		restoreSAM3 := hadPostCrop && e.sam3Entry != nil && len(e.sam3Entry.Objects) > 0
+		e.sam3Objects = nil
+		e.sam3Thumbs = nil
+		e.sam3HoverIdx = -1
+		e.sam3MouseDownIdx = -1
+		e.sam3PickerOpen = false
+		if !hadPostCrop {
+			e.sam3Entry = nil
+			e.accSAM3SettingsOpen = true
+		}
+		e.runBackend(func() {
+			res, err := e.app.ResetSAM3()
+			e.postUI(func() {
+				applyResetResponse(res, err, false)
+				if err == nil && e.transitionGen == gen && restoreSAM3 {
+					e.restoreSAM3FromCache()
+				}
+			})
+		})
 	}
 }
 
@@ -2000,6 +2132,8 @@ func (e *EditorUI) handleHistory(redo bool) {
 					e.cornersDetected = len(e.detectedCornerPts) > 0
 					e.selectedCornerPts = append([]image.Point(nil), res.SelectedCorners...)
 					e.cornerCount = len(e.selectedCornerPts)
+				} else if e.mode == "sam3" {
+					e.restoreSAM3FromCache()
 				}
 			} else {
 				e.canRecrop = true
@@ -2014,6 +2148,11 @@ func (e *EditorUI) handleHistory(redo bool) {
 					}
 				} else if e.mode == "line" {
 					e.linesProcessed = !res.CropSkipped
+				} else if e.mode == "sam3" {
+					e.sam3Objects = nil
+					e.sam3Thumbs = nil
+					e.sam3HoverIdx = -1
+					e.sam3PickerOpen = false
 				}
 			}
 			if res.HistoryDiscSettings != nil {
@@ -2625,6 +2764,12 @@ func (e *EditorUI) mainVisualState() viewportVisualState {
 	if e.mode == "line" && !e.useTouchupTool && !e.linesProcessed && !e.cropSkipped {
 		lines = e.lines
 	}
+	var sam3Objs []SAM3Object
+	sam3Hover := -1
+	if e.mode == "sam3" && !e.useTouchupTool && !e.cropSkipped && !e.canRecrop {
+		sam3Objs = e.sam3Objects
+		sam3Hover = e.sam3HoverIdx
+	}
 
 	return viewportVisualState{
 		Mode:                      e.mode,
@@ -2654,6 +2799,8 @@ func (e *EditorUI) mainVisualState() viewportVisualState {
 		Lines:                     lines,
 		LineDragKind:              e.lineDragKind,
 		LineStartImg:              e.lineStartImg,
+		SAM3Objects:               sam3Objs,
+		SAM3HoverIdx:              sam3Hover,
 		CtrlDragActive:            e.ctrlDrag != nil,
 		ShiftDragActive:           e.shiftDrag != nil,
 		DiscRotateGuide:           e.discRotateGuide(),

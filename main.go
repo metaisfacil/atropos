@@ -37,6 +37,8 @@ func parseCLIArgs(args []string) (debug bool, launchMode, launchFile, postSave s
 			launchMode = "line"
 		case arg == "--normal":
 			launchMode = "normal"
+		case arg == "--sam3":
+			launchMode = "sam3"
 		case strings.HasPrefix(arg, "--post-save="):
 			postSave = strings.TrimPrefix(arg, "--post-save=")
 		case strings.HasPrefix(arg, "--post-save-exit="):

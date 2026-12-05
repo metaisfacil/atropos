@@ -285,7 +285,7 @@ func defaultButtonStyle(variant btnVariant, label string) uiButtonStyle {
 	switch variant {
 	case btnModeTab:
 		s.FontSize = unit.Sp(11.5)
-		s.Pad = layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(6), Right: unit.Dp(6)}
+		s.Pad = layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(4), Right: unit.Dp(4)}
 	case btnOptionsTab:
 		s.FontSize = unit.Sp(12)
 		s.Pad = layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(10), Right: unit.Dp(10)}
@@ -1478,6 +1478,194 @@ func (a *uiAccordion) Layout(
 	return dims
 }
 
+// LayoutHeaderless renders a frameless-header collapsible accordion: a compact
+// centered chevron toggle strip with no title text, above an animated body.
+func (a *uiAccordion) LayoutHeaderless(
+	gtx layout.Context,
+	th *material.Theme,
+	open bool,
+	handleWrap func(layout.Context, layout.Widget) layout.Dimensions,
+	onToggle func(),
+	body layout.Widget,
+) layout.Dimensions {
+	if a.titleBtn.Clicked(gtx) {
+		if onToggle != nil {
+			onToggle()
+		}
+		open = !open
+	}
+
+	var dt float32
+	if a.initialized {
+		if !a.animating {
+			a.lastTime = gtx.Now
+		} else {
+			dt = float32(gtx.Now.Sub(a.lastTime).Seconds())
+			if dt < 0 {
+				dt = 0
+			} else if dt > 0.05 {
+				dt = 0.05
+			}
+			a.lastTime = gtx.Now
+		}
+	}
+
+	handleH := gtx.Dp(20)
+	drawHandle := func(gtx layout.Context) layout.Dimensions {
+		cg := gtx
+		cg.Constraints.Min.Y = max(cg.Constraints.Min.Y, handleH)
+		return a.titleBtn.Layout(cg, func(gtx layout.Context) layout.Dimensions {
+			hovered := a.titleBtn.Hovered()
+			if hovered {
+				pointer.CursorPointer.Add(gtx.Ops)
+			}
+			w := max(gtx.Constraints.Min.X, gtx.Constraints.Max.X)
+			if hovered {
+				r := gtx.Dp(6)
+				if open || a.displayH > 0.5 {
+					fillTopRRect(gtx.Ops, image.Rect(0, 0, w, handleH), r, colSurfaceHover)
+				} else {
+					fillRRect(gtx.Ops, image.Rect(0, 0, w, handleH), r, colSurfaceHover)
+				}
+			}
+			// Subtle centered chevron flanked by hairlines — no header title.
+			arrow := "▾"
+			if open {
+				arrow = "▴"
+			}
+			fg := colTextMuted
+			if hovered {
+				fg = colTextSubtle
+			}
+			hg := gtx
+			hg.Constraints = layout.Exact(image.Pt(w, handleH))
+			return layout.Inset{Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(hg, func(gtx layout.Context) layout.Dimensions {
+				lineColor := color.NRGBA{R: 62, G: 62, B: 66, A: 140}
+				if hovered {
+					lineColor = colBorderLight
+				}
+				hairline := func(gtx layout.Context) layout.Dimensions {
+					lw := gtx.Constraints.Max.X
+					lh := max(1, gtx.Dp(1))
+					paint.FillShape(gtx.Ops, lineColor, clip.Rect(image.Rect(0, 0, lw, lh)).Op())
+					return layout.Dimensions{Size: image.Pt(lw, lh)}
+				}
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(8)}.Layout(gtx,
+					layout.Flexed(1, hairline),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(th, unit.Sp(12), arrow)
+						lbl.Color = fg
+						return lbl.Layout(gtx)
+					}),
+					layout.Flexed(1, hairline),
+				)
+			})
+		})
+	}
+	macro := op.Record(gtx.Ops)
+	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if handleWrap != nil {
+				return handleWrap(gtx, drawHandle)
+			}
+			return drawHandle(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if (!a.initialized && open) || open || a.displayH > 0.5 {
+				dividerLine := max(1, gtx.Dp(1))
+				cm := op.Record(gtx.Ops)
+				hdrInsetX := gtx.Dp(10)
+				divW := max(0, gtx.Constraints.Max.X-hdrInsetX*2)
+				divStack := op.Offset(image.Pt(hdrInsetX, 0)).Push(gtx.Ops)
+				paint.FillShape(gtx.Ops, color.NRGBA{R: 62, G: 62, B: 66, A: 153}, clip.Rect{Max: image.Pt(divW, dividerLine)}.Op())
+				divStack.Pop()
+
+				bodyStack := op.Offset(image.Pt(0, dividerLine)).Push(gtx.Ops)
+				cgtx := gtx
+				cgtx.Constraints.Min.Y = 0
+				cdims := layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(12), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(cgtx, body)
+				bodyStack.Pop()
+				ccall := cm.Stop()
+
+				renderedH := dividerLine + cdims.Size.Y
+				targetH := float32(0)
+				targetAlpha := float32(0)
+				if open {
+					targetH = float32(renderedH)
+					targetAlpha = 1
+				}
+
+				if !a.initialized {
+					a.displayH = targetH
+					a.anim = targetAlpha
+					a.lastTime = gtx.Now
+					a.initialized = true
+					a.animating = false
+				} else {
+					if !open && a.displayH > float32(renderedH) {
+						a.displayH = float32(renderedH)
+					}
+					if dt > 0 {
+						k := float32(1 - math.Exp(float64(-dt)*16.0))
+						a.displayH += (targetH - a.displayH) * k
+						if math.Abs(float64(targetH-a.displayH)) < 0.75 {
+							a.displayH = targetH
+						}
+						a.anim += (targetAlpha - a.anim) * k
+						if math.Abs(float64(targetAlpha-a.anim)) < 0.01 {
+							a.anim = targetAlpha
+						}
+					}
+					a.animating = a.displayH != targetH || a.anim != targetAlpha
+					if a.animating {
+						gtx.Execute(op.InvalidateCmd{})
+					}
+				}
+
+				visH := min(int(math.Round(float64(a.displayH))), renderedH)
+				if visH <= 0 {
+					return layout.Dimensions{}
+				}
+				clipW := max(cdims.Size.X, gtx.Constraints.Max.X)
+				st := clip.Rect{Max: image.Pt(clipW, visH)}.Push(gtx.Ops)
+				if a.anim < 0.999 {
+					opStack := paint.PushOpacity(gtx.Ops, float32(clampF64(float64(a.anim), 0, 1)))
+					ccall.Add(gtx.Ops)
+					opStack.Pop()
+				} else {
+					ccall.Add(gtx.Ops)
+				}
+				st.Pop()
+				return layout.Dimensions{Size: image.Pt(clipW, visH)}
+			}
+			if !a.initialized {
+				a.lastTime = gtx.Now
+				a.initialized = true
+				a.animating = false
+			} else {
+				a.displayH = 0
+				a.anim = 0
+				a.animating = false
+			}
+			return layout.Dimensions{}
+		}),
+	)
+	call := macro.Stop()
+
+	if gtx.Constraints.Min.X > dims.Size.X {
+		dims.Size.X = gtx.Constraints.Min.X
+	}
+	if gtx.Constraints.Max.X > dims.Size.X {
+		dims.Size.X = gtx.Constraints.Max.X
+	}
+	radius := gtx.Dp(6)
+	rect := image.Rectangle{Max: dims.Size}
+	fillRRect(gtx.Ops, rect, radius, colSurface)
+	strokeRRect(gtx.Ops, rect, radius, float32(gtx.Dp(1)), colBorder)
+	call.Add(gtx.Ops)
+	return dims
+}
+
 func styledList(th *material.Theme, list *widget.List) material.ListStyle {
 	ls := material.List(th, list)
 	ls.AnchorStrategy = material.Occupy
@@ -1711,6 +1899,34 @@ func drawDashedPolyline(ops *op.Ops, pts []f32.Point, closed bool, lineWidth, da
 	if closed && len(pts) > 2 {
 		addDashedSegment(&p, pts[len(pts)-1], pts[0], dashLen, gapLen)
 	}
+	paint.FillShape(ops, c, clip.Stroke{Path: p.End(), Width: lineWidth}.Op())
+}
+
+func drawFilledPolygon(ops *op.Ops, pts []f32.Point, c color.NRGBA) {
+	if len(pts) < 3 || c.A == 0 {
+		return
+	}
+	var p clip.Path
+	p.Begin(ops)
+	p.MoveTo(pts[0])
+	for i := 1; i < len(pts); i++ {
+		p.LineTo(pts[i])
+	}
+	p.Close()
+	paint.FillShape(ops, c, clip.Outline{Path: p.End()}.Op())
+}
+
+func drawStrokePolygon(ops *op.Ops, pts []f32.Point, lineWidth float32, c color.NRGBA) {
+	if len(pts) < 3 || lineWidth <= 0 || c.A == 0 {
+		return
+	}
+	var p clip.Path
+	p.Begin(ops)
+	p.MoveTo(pts[0])
+	for i := 1; i < len(pts); i++ {
+		p.LineTo(pts[i])
+	}
+	p.Close()
 	paint.FillShape(ops, c, clip.Stroke{Path: p.End(), Width: lineWidth}.Op())
 }
 

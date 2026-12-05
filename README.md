@@ -24,6 +24,10 @@ Draw four lines along the edges of a document. Atropos infers the four corners f
 
 A standard rectangular crop. Drag to select a region and click **Crop** to apply. Additional crops can be stacked without resetting.
 
+### SAM3 mode
+
+Uses SAM3 foreground segmentation to automatically isolate and crop objects in the loaded scan. Runs in-process through ONNX Runtime (trying CUDA, then DirectML, then CPU), downloading software prerequisites on first use after confirmation. If multiple objects are detected, Atropos prompts you to pick one.
+
 ---
 
 ## Tools
@@ -94,7 +98,7 @@ Ctrl/⌘ + S or the **Save image** button. Output format is determined by the fi
 | Ctrl/⌘ + O | Load |
 | Ctrl/⌘ + S | Save |
 | Ctrl/⌘ + W | Quit |
-| Enter | Apply rectangle crop (normal mode) |
+| Enter | Apply rectangle crop (normal mode) / detect or open picker (SAM3 mode) |
 | Y | Eyedropper — set background colour (disc mode) |
 | Arrow keys | Shift disc 5 px (20 px with Shift) |
 | + / − | Feather size ±1 (disc mode) |

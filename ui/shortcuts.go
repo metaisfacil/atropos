@@ -102,6 +102,34 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 		}
 		return
 	}
+	if e.sam3PickerOpen {
+		n := len(e.sam3Objects)
+		switch ke.Name {
+		case key.NameEscape:
+			e.sam3PickerOpen = false
+		case key.NameReturn, key.NameEnter:
+			if n > 0 {
+				idx := clamp(e.sam3PickerFocus, 0, n-1)
+				e.handleSAM3Crop(idx)
+			}
+		case key.NameLeftArrow, key.NameUpArrow:
+			if n > 0 {
+				e.sam3PickerFocus = (e.sam3PickerFocus - 1 + n) % n
+			}
+		case key.NameRightArrow, key.NameDownArrow:
+			if n > 0 {
+				e.sam3PickerFocus = (e.sam3PickerFocus + 1) % n
+			}
+		default:
+			if len(ke.Name) == 1 && ke.Name[0] >= '1' && ke.Name[0] <= '9' {
+				idx := int(ke.Name[0] - '1')
+				if idx < n {
+					e.handleSAM3Crop(idx)
+				}
+			}
+		}
+		return
+	}
 	if e.resizeOpen {
 		if ke.Name == key.NameEscape {
 			e.resizeOpen = false
@@ -365,6 +393,20 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 	if (ke.Name == key.NameReturn || ke.Name == key.NameEnter) && e.mode == "normal" && !e.cropSkipped && e.normalRect != nil {
 		e.handleNormalCrop()
 		return
+	}
+	if e.mode == "sam3" {
+		if ke.Name == key.NameEscape && e.sam3Detecting {
+			e.cancelSAM3()
+			return
+		}
+		if (ke.Name == key.NameReturn || ke.Name == key.NameEnter) && !e.anyEditorFocused && !e.cropSkipped && !e.canRecrop && !e.isBusy() {
+			if len(e.sam3Objects) > 1 {
+				e.sam3PickerOpen = true
+			} else {
+				e.handleSAM3Detect()
+			}
+			return
+		}
 	}
 
 	if ke.Modifiers&(key.ModCtrl|key.ModCommand|key.ModAlt) == 0 {

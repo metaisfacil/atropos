@@ -29,6 +29,8 @@ import (
 func (a *App) resetPipelineState() {
 	a.cancelTouchup()
 	a.CancelCornerDetect()
+	a.CancelSAM3()
+	a.clearSAM3Detections()
 	a.levelsSelection = adjustmentSelectionKey{}
 	a.descreenSelection = adjustmentSelectionKey{}
 	a.previewAssets.Reset()

@@ -35,6 +35,15 @@ type stubBackend struct {
 	settings           AllSettings
 	lastStitchReq      CompositorStitchRequest
 	lastOverlayReq     CompositorStitchRequest
+	sam3Status         SAM3Status
+	sam3DetectResult   *SAM3DetectResult
+	sam3DetectErr      error
+	sam3DetectCalls    int
+	sam3LastDetectReq  SAM3DetectRequest
+	sam3CropCalls      int
+	sam3LastCropReq    SAM3CropRequest
+	sam3CancelCalls    int
+	sam3ResetCalls     int
 }
 
 func newStubBackend() *stubBackend {
@@ -56,7 +65,12 @@ func newStubBackend() *stubBackend {
 			TouchupRemainsActive:      true,
 			StraightEdgeRemainsActive: true,
 			AutoDetectOnModeSwitch:    true,
+			SAM3Prompts:               defaultSAM3PromptsText,
+			SAM3Confidence:            defaultSAM3ConfPct,
+			SAM3Margin:                0,
+			SAM3NonRectMargin:         defaultSAM3NonRectMarginPct,
 		},
+		sam3Status: SAM3Status{Ready: true, OrientReady: true, Dir: "/tmp/sam3"},
 	}
 }
 
@@ -176,6 +190,31 @@ func (s *stubBackend) ProcessLines() (*ProcessResult, error)                    
 func (s *stubBackend) ClearLines() (*ProcessResult, error)                                  { return s.cleanResult("Reset"), nil }
 func (s *stubBackend) NormalCrop(NormalCropRequest) (*ProcessResult, error)                 { return s.cleanResult(""), nil }
 func (s *stubBackend) ResetNormal() (*ProcessResult, error)                                 { return s.cleanResult("Reset"), nil }
+func (s *stubBackend) SAM3Status() SAM3Status                                               { return s.sam3Status }
+func (s *stubBackend) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
+	s.sam3DetectCalls++
+	s.sam3LastDetectReq = req
+	if s.sam3DetectErr != nil {
+		return nil, s.sam3DetectErr
+	}
+	if s.sam3DetectResult != nil {
+		return s.sam3DetectResult, nil
+	}
+	return &SAM3DetectResult{Message: "No objects found"}, nil
+}
+func (s *stubBackend) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
+	s.sam3CropCalls++
+	s.sam3LastCropReq = req
+	img := image.NewNRGBA(image.Rect(0, 0, 80, 60))
+	s.current = img
+	return s.cleanResult(fmt.Sprintf("Cropped object %d", req.Index+1)), nil
+}
+func (s *stubBackend) ResetSAM3() (*ProcessResult, error) {
+	s.sam3ResetCalls++
+	return s.cleanResult("SAM3 crop reset"), nil
+}
+func (s *stubBackend) CancelSAM3() bool           { s.sam3CancelCalls++; return false }
+func (s *stubBackend) SAM3Progress() SAM3Progress { return SAM3Progress{} }
 func (s *stubBackend) Undo() (*ProcessResult, error)                                        { return &ProcessResult{}, nil }
 func (s *stubBackend) Redo() (*ProcessResult, error)                                        { return &ProcessResult{}, nil }
 func (s *stubBackend) Crop(CropRequest) (*ProcessResult, error)                             { return s.cleanResult(""), nil }

@@ -4,10 +4,12 @@ go 1.24.0
 
 require (
 	gioui.org v0.10.3
+	github.com/ebitengine/purego v0.10.2
 	github.com/ncruces/zenity v0.10.14
 	golang.design/x/clipboard v0.7.0
 	golang.org/x/image v0.26.0
 	golang.org/x/sys v0.39.0
+	golang.org/x/text v0.32.0
 )
 
 require (
@@ -21,5 +23,4 @@ require (
 	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0 // indirect
 	golang.org/x/mobile v0.0.0-20231127183840-76ac6878050a // indirect
 	golang.org/x/net v0.48.0 // indirect
-	golang.org/x/text v0.32.0 // indirect
 )

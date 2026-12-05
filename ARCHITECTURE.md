@@ -559,6 +559,17 @@ ResetNormal()
 
 ---
 
+## SAM3 Mode (`internal/app/sam3.go`, `internal/sam3/`, `internal/segment/`, `internal/onnxrt/`, `ui/sam3.go`)
+
+SAM3 mode isolates foreground objects using SAM3 (`sam3-fg`) multi-prompt text segmentation and extracts a deskewed crop via each object's minimum-area enclosing rectangle (mirroring `kropp`'s `sam3-fg` pipeline).
+
+- **In-process ONNX Runtime (`internal/onnxrt/`)**: cgo-free dynamic C API binding (`LoadLibraryEx` + `syscall.SyscallN` on Windows; `github.com/ebitengine/purego` elsewhere) requesting `OrtApi` version 16. Device selection tries `CUDA -> DirectML -> CPU` (with DirectML using `ORT_ENABLE_BASIC` + sequential execution + disabled memory pattern, and automatic CPU fallback if GPU inference fails).
+- **SAM3 & orientation models (`internal/sam3/`)**: downloads ONNX Runtime (`1.24.4` + DirectML `1.15.4` on Windows via HTTP Range zip extraction) and the `q8` SAM3 ONNX models + CLIP BPE vocabulary (`vocab.json`, `merges.txt`) into `<UserCacheDir>/atropos/sam3/` on first use after user confirmation. When **Auto-rotate** is enabled, lazily downloads and runs three lightweight orientation ONNX models (~22 MB total under `models/orient/`): PP-OCRv6 small text detector (`DBNet`) + PP-LCNet `0°`/`180°` textline orientation classifier for discs, non-rectangular shapes, and heavily border-clipped objects, and PP-LCNet `0°`/`90°`/`180°`/`270°` document-orientation classifier for rectangular crops.
+- **Mask post-processing & deskew (`internal/segment/`)**: bilinearly rasterizes decoder logits into a bounded working bitmap, merges overlapping prompt detections by IoU (`0.001`), filters specks (`min-side-percent = 10%`) and stray fragments, computes convex hulls, boundary side-support rectangularity, compact working masks (`ObjectMask.CutoutOnWhite`), and minimum-area rectangles (falling back to axis-aligned bounds for circular/non-rectangular objects unless Auto-rotate supplies a text-driven angle), and performs rotated bilinear cropping with an out-of-bounds mask for `applyWarpFill`.
+- **Detection & commit flow**: `SAM3Detect` is read-only and caches objects per source image + prompt/confidence key (surviving `Undo` and `ResetSAM3` back to the uncropped scan; cleared by `resetPipelineState`). If 1 object is detected, `EditorUI` commits `SAM3Crop` immediately; if multiple objects are detected, `EditorUI` opens the thumbnail **Select Object to Crop** modal (and supports dismissing to click numbered polygon overlays directly on the canvas). When `SAM3CropRequest.AutoRotate` is true, `SAM3Crop` runs orientation detection on a white-composited masked cutout before committing `saveUndo` + `setWorkingImage`.
+
+---
+
 ## Adjustments (`internal/app/adjust.go`)
 
 The Adjustments header exposes a rectangular marquee after the crop phase is
@@ -982,17 +993,18 @@ AVX2 SSD kernel's equivalence to the scalar loop, its early exit, and the
 
 ## Mode Switching
 
-### The Four Modes Are Mutually Exclusive
+### The Five Modes Are Mutually Exclusive
 
 Switching modes always resets the warp result. `setMode(m)` is called at the **top** of `handleModeSwitch` - before any async operations - so the mode button updates immediately.
 
-### Mode Switch Handler (`useImageActions.js:handleModeSwitch`)
+### Mode Switch Handler (`ui/controller.go:handleModeSwitch`)
 
 ```
 leaving 'corner'  → ResetCorners(); reset cornerCount, cornersDetected, cropSkipped
 leaving 'disc'    → ResetDisc() if discActive; reset discActive, cropSkipped
 leaving 'line'    → ClearLines(); reset linesDone, lines, linesProcessed, cropSkipped
 leaving 'normal'  → ResetNormal(); reset normalRect, normalCropApplied, cropSkipped
+leaving 'sam3'    → ResetSAM3(); cancel in-flight SAM3 detection, clear active overlays/picker, cropSkipped
 
 arriving at 'corner' && lastDetectSettings matches current settings:
     RestoreCornerOverlay() → reuse cached corners; setFitWidth directly; early return
@@ -1150,6 +1162,12 @@ Settings are persisted to `%AppData%\atropos\settings.json` (Windows) / `~/.conf
 | Touch-up brush remains active | `touchupRemainsActive` | *(frontend-only)* | `true` / `false` (default `true`) |
 | Straight edge remains active | `straightEdgeRemainsActive` | *(frontend-only)* | `true` / `false` (default `true`) |
 | Auto-detect corners on mode switch | `autoDetectOnModeSwitch` | *(frontend-only)* | `true` / `false` (default `true`) |
+| SAM3 object prompts | `sam3Prompts` | *(frontend + backend default)* | Comma-separated text prompts (default `"photo, document, card, booklet, leaflet, disc"`) |
+| SAM3 confidence threshold | `sam3Confidence` | *(frontend + backend default)* | Integer 5–95 (percent, default `50`) |
+| SAM3 rectangular margin | `sam3Margin` | *(frontend + backend default)* | Integer −50–200 (source px for rectangular objects, default `0`) |
+| SAM3 non-rectangular margin | `sam3NonRectMargin` | *(frontend + backend default)* | Float `0.0`–`15.0` in `0.5` steps (per-side `%` for discs, irregular shapes, and holed objects, default `2.0`) |
+| SAM3 auto-rotate | `sam3AutoRotate` | *(frontend + backend default)* | `true` / `false` (default `false`) |
+| SAM3 auto-detect on image load | `sam3AutoDetect` | *(frontend + backend default)* | `true` / `false` (default `false`) |
 
 `closeAfterSave` has no Go counterpart - consumed entirely in the frontend `handleSaveImage` handler.
 

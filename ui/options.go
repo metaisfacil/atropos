@@ -42,6 +42,8 @@ type optionsModalState struct {
 	sldDiscCutoutPct   uiSlider
 	chkAutoDetectMode  widget.Clickable
 	chkAutoCornerParam widget.Clickable
+	chkSAM3AutoDetect  widget.Clickable
+	chkSAM3AutoRotate  widget.Clickable
 
 	// Workflow
 	chkTouchupSticky      widget.Clickable
@@ -378,6 +380,18 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 			next.AutoCornerParams = !s.AutoCornerParams
 			e.saveSettings(next)
 		}
+		if o.chkSAM3AutoDetect.Clicked(gtx) {
+			next := s
+			next.SAM3AutoDetect = !s.SAM3AutoDetect
+			e.sam3AutoDetect = next.SAM3AutoDetect
+			e.saveSettings(next)
+		}
+		if o.chkSAM3AutoRotate.Clicked(gtx) {
+			next := s
+			next.SAM3AutoRotate = !s.SAM3AutoRotate
+			e.sam3AutoRotate = next.SAM3AutoRotate
+			e.saveSettings(next)
+		}
 
 		items := []layout.FlexChild{
 			sectionTitle("Disc Mode"),
@@ -404,6 +418,29 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layoutCheckbox(gtx, e.th, &o.chkAutoCornerParam, s.AutoCornerParams, "Auto-compute corner params per scan", "", true)
 			}),
+			sectionTitle("SAM3 Mode"),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layoutCheckbox(gtx, e.th, &o.chkSAM3AutoDetect, s.SAM3AutoDetect, "Auto-detect objects when an image is loaded", "", true)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layoutCheckbox(gtx, e.th, &o.chkSAM3AutoRotate, s.SAM3AutoRotate, "Auto-rotate cropped objects", "", true)
+			}),
+			mutedNote(func() string {
+				if !e.sam3StatusLoaded && e.app != nil {
+					e.sam3Status = e.app.SAM3Status()
+					e.sam3StatusLoaded = true
+				}
+				if e.sam3Status.Loaded && e.sam3Status.Device != "" {
+					return fmt.Sprintf("Models loaded on %s (%s).", e.sam3Status.Device, e.sam3Status.Dir)
+				}
+				if e.sam3Status.Ready {
+					return fmt.Sprintf("Models cached at %s.", e.sam3Status.Dir)
+				}
+				if e.sam3Status.MissingBytes > 0 {
+					return fmt.Sprintf("Models not downloaded yet (~%.0f MB). Prompts, confidence, and margins are configured in the SAM3 sidebar.", float64(e.sam3Status.MissingBytes)/(1<<20))
+				}
+				return "Prompts, confidence, and margins are configured in the SAM3 sidebar."
+			}()),
 		)
 		return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(10)}.Layout(gtx, items...)
 
