@@ -155,9 +155,3 @@ atropos --post-save "oxipng.exe {path}" --post-save-exit
 ```
 
 This particular example would require oxipng.exe to be exposed through your PATH environment variable, but you may also specify an absolute path. Please also note that `--post-save` and `--post-save-exit` override the equivalent settings in the Options dialog.
-
----
-
-## For AI agents
-
-[AGENTS.md](AGENTS.md) and [ARCHITECTURE.md](ARCHITECTURE.md) contain detailed references covering the image state machine, data flow, operation ordering, and common pitfalls. Read them before making changes.
