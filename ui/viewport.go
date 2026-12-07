@@ -133,13 +133,14 @@ type viewportRasterEntry struct {
 }
 
 type rasterBuildSpec struct {
-	key      string
-	source   string
-	dims     image.Point
-	rect     image.Rectangle
-	dstW     int
-	dstH     int
-	srcImage *image.NRGBA
+	key        string
+	source     string
+	dims       image.Point
+	rect       image.Rectangle
+	dstW       int
+	dstH       int
+	srcImage   *image.NRGBA
+	invalidate func()
 }
 
 type scrollThumbDrag struct {
@@ -201,10 +202,12 @@ type viewportState struct {
 	activeEntry   *viewportRasterEntry
 	cornerOverlay *cornerOverlayCache
 
-	mu          sync.Mutex
-	building    bool
-	pendingSpec *rasterBuildSpec
-	sessionGen  uint64
+	mu             sync.Mutex
+	building       bool
+	pendingSpec    *rasterBuildSpec
+	completedAsync *viewportRasterEntry
+	sessionGen     uint64
+	rasterBuilder  func(rasterBuildSpec) viewportRasterEntry
 
 	canvasTag        uint8
 	hScrollTag       uint8
@@ -251,6 +254,7 @@ func (v *viewportState) ResetCache() {
 	v.mu.Lock()
 	v.sessionGen++
 	v.pendingSpec = nil
+	v.completedAsync = nil
 	v.mu.Unlock()
 	v.cache = nil
 	v.activeEntry = nil
@@ -812,13 +816,14 @@ func (v *viewportState) ensureRaster(
 	}
 
 	spec := &rasterBuildSpec{
-		key:      key,
-		source:   source,
-		dims:     actualDims,
-		rect:     srcRect,
-		dstW:     dstW,
-		dstH:     dstH,
-		srcImage: srcImg,
+		key:        key,
+		source:     source,
+		dims:       actualDims,
+		rect:       srcRect,
+		dstW:       dstW,
+		dstH:       dstH,
+		srcImage:   srcImg,
+		invalidate: cb.Invalidate,
 	}
 	v.mu.Lock()
 	v.pendingSpec = spec
@@ -827,37 +832,42 @@ func (v *viewportState) ensureRaster(
 		return
 	}
 	v.building = true
-	gen := v.sessionGen
 	v.mu.Unlock()
 
 	go func() {
 		for {
 			v.mu.Lock()
-			if v.sessionGen != gen || v.pendingSpec == nil {
+			if v.pendingSpec == nil {
 				v.building = false
 				v.mu.Unlock()
 				return
 			}
 			job := v.pendingSpec
 			v.pendingSpec = nil
+			jobGen := v.sessionGen
+			builder := v.rasterBuilder
 			v.mu.Unlock()
 
-			entry := buildViewportRaster(*job)
+			if builder == nil {
+				builder = buildViewportRaster
+			}
+			entry := builder(*job)
 
+			var invalidate func()
 			v.mu.Lock()
-			stillValid := v.sessionGen == gen
+			if v.sessionGen == jobGen {
+				e := entry
+				v.completedAsync = &e
+				invalidate = job.invalidate
+			}
 			hasMore := v.pendingSpec != nil
 			if !hasMore {
 				v.building = false
 			}
 			v.mu.Unlock()
 
-			if stillValid {
-				// Store asynchronously? Wait — cache slice is read on UI thread, so
-				// let's dispatch via Invalidator or keep cache insertion on UI thread!
-				// Actually, let's keep a mutex-protected completed entry slot so the UI thread
-				// promotes it on the next frame!
-				v.storeCompletedAsync(gen, entry, cb.Invalidate)
+			if invalidate != nil {
+				invalidate()
 			}
 			if !hasMore {
 				return
@@ -866,31 +876,16 @@ func (v *viewportState) ensureRaster(
 	}()
 }
 
-// Completed async rasters sit behind v.mu until the UI frame picks them up,
-// keeping v.cache / v.activeEntry strictly UI-thread owned.
-var completedAsyncRasters sync.Map // *viewportState -> viewportRasterEntry
-
-func (v *viewportState) storeCompletedAsync(gen uint64, entry viewportRasterEntry, invalidate func()) {
-	v.mu.Lock()
-	ok := v.sessionGen == gen
-	v.mu.Unlock()
-	if !ok {
-		return
-	}
-	completedAsyncRasters.Store(v, entry)
-	if invalidate != nil {
-		invalidate()
-	}
-}
-
 func (v *viewportState) consumeCompletedAsync(source string, cb viewportCallbacks) {
-	raw, ok := completedAsyncRasters.LoadAndDelete(v)
-	if !ok {
+	v.mu.Lock()
+	completed := v.completedAsync
+	v.completedAsync = nil
+	v.mu.Unlock()
+	if completed == nil {
 		return
 	}
-	entry := raw.(viewportRasterEntry)
-	if entry.source == source {
-		stored := v.insertCache(entry)
+	if completed.source == source {
+		stored := v.insertCache(*completed)
 		v.activateEntry(stored, cb)
 	}
 }

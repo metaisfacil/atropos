@@ -1,10 +1,14 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/layout"
@@ -425,4 +429,414 @@ func TestViewportReducedResolutionPreviewFillsFullStage(t *testing.T) {
 	if v.activeEntry.rect.Max != reducedDims {
 		t.Fatalf("expected panned bottom-right rect to reach %v, got %v", reducedDims, v.activeEntry.rect.Max)
 	}
+}
+
+func makeSolidTestNRGBA(w, h int, c color.NRGBA) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+func waitViewportIdle(t *testing.T, v *viewportState, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		v.mu.Lock()
+		idle := !v.building
+		v.mu.Unlock()
+		if idle {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for viewport async worker to become idle")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestViewportResetCacheDuringInFlightAsyncRasterBuild(t *testing.T) {
+	v := newViewportState()
+	th := newAtroposTheme()
+	dims1 := image.Pt(120, 90)
+	dims2 := image.Pt(200, 150)
+	imgs := map[string]*image.NRGBA{
+		"img-1": makeSolidTestNRGBA(dims1.X, dims1.Y, color.NRGBA{R: 200, G: 20, B: 20, A: 255}),
+		"img-2": makeSolidTestNRGBA(dims2.X, dims2.Y, color.NRGBA{R: 20, G: 200, B: 20, A: 255}),
+	}
+	resolveImg := func(src string) (*image.NRGBA, bool) {
+		img, ok := imgs[src]
+		return img, ok
+	}
+
+	img1Started := make(chan struct{})
+	releaseImg1 := make(chan struct{})
+	var img1Once sync.Once
+	v.rasterBuilder = func(spec rasterBuildSpec) viewportRasterEntry {
+		if spec.source == "img-1" {
+			img1Once.Do(func() { close(img1Started) })
+			<-releaseImg1
+		}
+		return buildViewportRaster(spec)
+	}
+
+	var ops op.Ops
+	renderFrame := func(src string, dims image.Point, cb viewportCallbacks) {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(600, 500)),
+		}
+		v.Layout(
+			gtx,
+			th,
+			resolveImg,
+			src,
+			dims,
+			false,
+			"",
+			nil,
+			viewportVisualState{RealImageDims: dims},
+			cb,
+		)
+	}
+
+	var inv1 atomic.Int32
+	var presented []string
+	cb1 := viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate:        func() { inv1.Add(1) },
+		OnPresented: func(source string, _ image.Point) {
+			presented = append(presented, source)
+		},
+	}
+
+	// Frame 1 starts async raster build for img-1.
+	renderFrame("img-1", dims1, cb1)
+	select {
+	case <-img1Started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for img-1 async build to start")
+	}
+
+	// ResetCache while img-1 is mid-build, then request img-2 on the next frame.
+	v.ResetCache()
+
+	inv2Ch := make(chan struct{}, 4)
+	var inv2 atomic.Int32
+	cb2 := viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate: func() {
+			inv2.Add(1)
+			select {
+			case inv2Ch <- struct{}{}:
+			default:
+			}
+		},
+		OnPresented: func(source string, _ image.Point) {
+			presented = append(presented, source)
+		},
+	}
+	renderFrame("img-2", dims2, cb2)
+	if v.activeEntry != nil {
+		t.Fatalf("expected activeEntry nil while img-2 is queued behind in-flight img-1, got %+v", v.activeEntry)
+	}
+
+	// Unblock stale img-1 build; worker must drop img-1 and proceed to build img-2.
+	close(releaseImg1)
+
+	select {
+	case <-inv2Ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("img-2 raster build was stranded after ResetCache during in-flight img-1 build")
+	}
+
+	if got := inv1.Load(); got != 0 {
+		t.Fatalf("stale img-1 invalidate called %d times, want 0", got)
+	}
+	if got := inv2.Load(); got != 1 {
+		t.Fatalf("img-2 invalidate count = %d, want 1", got)
+	}
+
+	// Next frame promotes completed img-2 raster and presents it.
+	renderFrame("img-2", dims2, cb2)
+	if v.activeEntry == nil {
+		t.Fatal("expected activeEntry for img-2 after invalidation, canvas remained blank")
+	}
+	if v.activeEntry.source != "img-2" || v.activeEntry.dims != dims2 {
+		t.Fatalf("activeEntry = (%q, %v), want (\"img-2\", %v)", v.activeEntry.source, v.activeEntry.dims, dims2)
+	}
+	if v.PresentedSource != "img-2" || v.PresentedDims != dims2 {
+		t.Fatalf("Presented = (%q, %v), want (\"img-2\", %v)", v.PresentedSource, v.PresentedDims, dims2)
+	}
+	if len(presented) != 1 || presented[0] != "img-2" {
+		t.Fatalf("OnPresented history = %v, want [img-2]", presented)
+	}
+
+	v.mu.Lock()
+	stillBuilding := v.building
+	stillPending := v.pendingSpec != nil
+	v.mu.Unlock()
+	if stillBuilding || stillPending {
+		t.Fatalf("expected worker idle with no pending spec, got building=%v pending=%v", stillBuilding, stillPending)
+	}
+}
+
+func TestViewportResetCacheDiscardsStaleAsyncRaster(t *testing.T) {
+	v := newViewportState()
+	th := newAtroposTheme()
+	dimsOld := image.Pt(120, 90)
+	dimsNew := image.Pt(240, 180)
+	currentImg := makeSolidTestNRGBA(dimsOld.X, dimsOld.Y, color.NRGBA{R: 180, G: 30, B: 30, A: 255})
+	resolveImg := func(string) (*image.NRGBA, bool) {
+		return currentImg, true
+	}
+
+	var ops op.Ops
+	renderFrame := func(src string, dims image.Point, cb viewportCallbacks) {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(600, 500)),
+		}
+		v.Layout(gtx, th, resolveImg, src, dims, false, "", nil, viewportVisualState{RealImageDims: dims}, cb)
+	}
+
+	// Subcase A: completed async raster sitting unconsumed when ResetCache runs must be discarded.
+	doneA := make(chan struct{}, 2)
+	renderFrame("same-src", dimsOld, viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate: func() {
+			select {
+			case doneA <- struct{}{}:
+			default:
+			}
+		},
+	})
+	select {
+	case <-doneA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial async build")
+	}
+	v.ResetCache()
+	v.consumeCompletedAsync("same-src", viewportCallbacks{})
+	if v.activeEntry != nil {
+		t.Fatalf("ResetCache did not clear unconsumed completedAsync entry: %+v", v.activeEntry)
+	}
+
+	// Subcase B: in-flight stale build finishes after ResetCache with no pending spec yet,
+	// then a later frame requests a fresh build for the same source name with new dims.
+	oldStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	var oldOnce sync.Once
+	v.rasterBuilder = func(spec rasterBuildSpec) viewportRasterEntry {
+		if spec.dims == dimsOld {
+			oldOnce.Do(func() { close(oldStarted) })
+			<-releaseOld
+		}
+		return buildViewportRaster(spec)
+	}
+
+	var invOld atomic.Int32
+	renderFrame("same-src", dimsOld, viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate:        func() { invOld.Add(1) },
+	})
+	select {
+	case <-oldStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stale build to start")
+	}
+
+	v.ResetCache()
+	close(releaseOld)
+	waitViewportIdle(t, v, 2*time.Second)
+
+	if got := invOld.Load(); got != 0 {
+		t.Fatalf("stale build invalidated %d times after ResetCache, want 0", got)
+	}
+	v.consumeCompletedAsync("same-src", viewportCallbacks{})
+	if v.activeEntry != nil {
+		t.Fatalf("stale build populated completedAsync after ResetCache: %+v", v.activeEntry)
+	}
+
+	// Now load the new image using the same source name and verify a fresh async build runs.
+	currentImg = makeSolidTestNRGBA(dimsNew.X, dimsNew.Y, color.NRGBA{R: 30, G: 30, B: 220, A: 255})
+	doneNew := make(chan struct{}, 2)
+	cbNew := viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate: func() {
+			select {
+			case doneNew <- struct{}{}:
+			default:
+			}
+		},
+	}
+	renderFrame("same-src", dimsNew, cbNew)
+	select {
+	case <-doneNew:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for new build after stale worker exited")
+	}
+	renderFrame("same-src", dimsNew, cbNew)
+	if v.activeEntry == nil || v.activeEntry.dims != dimsNew {
+		t.Fatalf("activeEntry after fresh build = %+v, want dims %v", v.activeEntry, dimsNew)
+	}
+}
+
+func TestViewportMultipleResetCacheDuringInFlightAsyncBuild(t *testing.T) {
+	v := newViewportState()
+	th := newAtroposTheme()
+	dims1 := image.Pt(100, 100)
+	dims2 := image.Pt(140, 120)
+	dims3 := image.Pt(180, 160)
+	imgs := map[string]*image.NRGBA{
+		"img-1": makeSolidTestNRGBA(dims1.X, dims1.Y, color.NRGBA{R: 255, A: 255}),
+		"img-2": makeSolidTestNRGBA(dims2.X, dims2.Y, color.NRGBA{G: 255, A: 255}),
+		"img-3": makeSolidTestNRGBA(dims3.X, dims3.Y, color.NRGBA{B: 255, A: 255}),
+	}
+	resolveImg := func(src string) (*image.NRGBA, bool) {
+		img, ok := imgs[src]
+		return img, ok
+	}
+
+	img1Started := make(chan struct{})
+	releaseImg1 := make(chan struct{})
+	var builtMu sync.Mutex
+	var built []string
+	var img1Once sync.Once
+	v.rasterBuilder = func(spec rasterBuildSpec) viewportRasterEntry {
+		builtMu.Lock()
+		built = append(built, spec.source)
+		builtMu.Unlock()
+		if spec.source == "img-1" {
+			img1Once.Do(func() { close(img1Started) })
+			<-releaseImg1
+		}
+		return buildViewportRaster(spec)
+	}
+
+	var ops op.Ops
+	renderFrame := func(src string, dims image.Point, cb viewportCallbacks) {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(600, 500)),
+		}
+		v.Layout(gtx, th, resolveImg, src, dims, false, "", nil, viewportVisualState{RealImageDims: dims}, cb)
+	}
+
+	var inv1, inv2 atomic.Int32
+	inv3Ch := make(chan struct{}, 2)
+
+	renderFrame("img-1", dims1, viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate:        func() { inv1.Add(1) },
+	})
+	select {
+	case <-img1Started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for img-1 build to start")
+	}
+
+	// Two resets before img-1 finishes: img-2 is superseded by img-3.
+	v.ResetCache()
+	renderFrame("img-2", dims2, viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate:        func() { inv2.Add(1) },
+	})
+	v.ResetCache()
+	cb3 := viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate: func() {
+			select {
+			case inv3Ch <- struct{}{}:
+			default:
+			}
+		},
+	}
+	renderFrame("img-3", dims3, cb3)
+
+	close(releaseImg1)
+	select {
+	case <-inv3Ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for img-3 invalidation after multiple ResetCache calls")
+	}
+
+	renderFrame("img-3", dims3, cb3)
+	if v.activeEntry == nil || v.activeEntry.source != "img-3" || v.activeEntry.dims != dims3 {
+		t.Fatalf("activeEntry = %+v, want (img-3, %v)", v.activeEntry, dims3)
+	}
+	if inv1.Load() != 0 || inv2.Load() != 0 {
+		t.Fatalf("expected superseded invalidations to be 0, got inv1=%d inv2=%d", inv1.Load(), inv2.Load())
+	}
+	builtMu.Lock()
+	gotBuilt := append([]string(nil), built...)
+	builtMu.Unlock()
+	if len(gotBuilt) != 2 || gotBuilt[0] != "img-1" || gotBuilt[1] != "img-3" {
+		t.Fatalf("built sequence = %v, want [img-1 img-3]", gotBuilt)
+	}
+}
+
+func TestViewportResetCacheAsyncRaceStress(t *testing.T) {
+	v := newViewportState()
+	th := newAtroposTheme()
+	imgs := make(map[string]*image.NRGBA, 32)
+	for i := 0; i < 32; i++ {
+		src := fmt.Sprintf("stress-%d", i)
+		imgs[src] = makeSolidTestNRGBA(120+i*4, 90+i*3, color.NRGBA{R: uint8(i * 7), G: 100, B: 200, A: 255})
+	}
+	resolveImg := func(src string) (*image.NRGBA, bool) {
+		img, ok := imgs[src]
+		return img, ok
+	}
+
+	var ops op.Ops
+	renderFrame := func(src string, cb viewportCallbacks) {
+		dims := imgs[src].Bounds().Size()
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(600, 500)),
+		}
+		v.Layout(gtx, th, resolveImg, src, dims, false, "", nil, viewportVisualState{RealImageDims: dims}, cb)
+	}
+
+	for i := 0; i < 31; i++ {
+		src := fmt.Sprintf("stress-%d", i)
+		renderFrame(src, viewportCallbacks{PreferAsyncRaster: true})
+		v.ResetCache()
+	}
+
+	finalSrc := "stress-31"
+	finalDims := imgs[finalSrc].Bounds().Size()
+	finalCh := make(chan struct{}, 4)
+	finalCB := viewportCallbacks{
+		PreferAsyncRaster: true,
+		Invalidate: func() {
+			select {
+			case finalCh <- struct{}{}:
+			default:
+			}
+		},
+	}
+	renderFrame(finalSrc, finalCB)
+	select {
+	case <-finalCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for final stress image after rapid ResetCache cycles")
+	}
+	renderFrame(finalSrc, finalCB)
+	if v.activeEntry == nil || v.activeEntry.source != finalSrc || v.activeEntry.dims != finalDims {
+		t.Fatalf("final activeEntry = %+v, want (%q, %v)", v.activeEntry, finalSrc, finalDims)
+	}
+	waitViewportIdle(t, v, 2*time.Second)
 }
