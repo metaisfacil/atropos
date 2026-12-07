@@ -612,14 +612,54 @@ func (a *App) TrimBorders() (*ProcessResult, error) {
 		}
 		return &ProcessResult{Preview: preview, Message: "No border strips detected", Width: w, Height: h}, nil
 	}
+	if top >= bottom || left >= right {
+		a.logf("TrimBorders: entire image qualifies as border; skipping trim")
+		preview, err := a.imagePreviewURL(img)
+		if err != nil {
+			return nil, err
+		}
+		return &ProcessResult{Preview: preview, Message: "Cannot trim entire image", Width: w, Height: h, Changed: false}, nil
+	}
+
+	discLive := a.discEditing()
+	var nextInsets discCropInsets
+	if discLive {
+		insetTop := a.discScaledLength(top, true)
+		insetBottom := a.discScaledLength(h-bottom, true)
+		insetLeft := a.discScaledLength(left, false)
+		insetRight := a.discScaledLength(w-right, false)
+		if insetTop <= 0 && insetBottom <= 0 && insetLeft <= 0 && insetRight <= 0 {
+			a.logf("TrimBorders: border strips smaller than one disc source pixel")
+			preview, err := a.imagePreviewURL(img)
+			if err != nil {
+				return nil, err
+			}
+			return &ProcessResult{Preview: preview, Message: "Border strips are smaller than one source pixel", Width: w, Height: h, Changed: false}, nil
+		}
+		req := a.discCropRect(a.discBaseImage)
+		reqBounds := image.Rect(0, 0, req.Dx(), req.Dy())
+		curKeep := a.discCropInsets.rect(reqBounds)
+		nextInsets = discCropInsets{
+			top:    a.discCropInsets.top + insetTop,
+			bottom: a.discCropInsets.bottom + insetBottom,
+			left:   a.discCropInsets.left + insetLeft,
+			right:  a.discCropInsets.right + insetRight,
+		}
+		nextKeep := nextInsets.rect(reqBounds)
+		if insetTop+insetBottom >= curKeep.Dy() || insetLeft+insetRight >= curKeep.Dx() || nextKeep == curKeep {
+			a.logf("TrimBorders: disc trim would collapse remaining image or have no effect; skipping trim")
+			preview, err := a.imagePreviewURL(img)
+			if err != nil {
+				return nil, err
+			}
+			return &ProcessResult{Preview: preview, Message: "Cannot trim entire image", Width: w, Height: h, Changed: false}, nil
+		}
+	}
 
 	descreenReset := a.descreenResultImage != nil
 	a.saveUndo()
-	if a.discEditing() {
-		a.discCropInsets.top += a.discScaledLength(top, true)
-		a.discCropInsets.bottom += a.discScaledLength(h-bottom, true)
-		a.discCropInsets.left += a.discScaledLength(left, false)
-		a.discCropInsets.right += a.discScaledLength(w-right, false)
+	if discLive {
+		a.discCropInsets = nextInsets
 		result, err := a.redrawDisc()
 		if err != nil {
 			return nil, err
