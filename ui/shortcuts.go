@@ -259,10 +259,7 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		if e.ctrlDrag != nil || e.shiftDrag != nil || e.optimisticCrop != nil {
 			return
 		}
-		if !e.touchupPending && e.isBusy() {
-			return
-		}
-		if e.touchupPending && (e.loading || e.loadingFull || e.savingImage || e.openingSaveDialog || e.detectingCorners || e.descreenPending || e.dustRemovalPending || e.autoContrastPend || e.cornerClickPending) {
+		if e.isBusyExcludingTouchup() {
 			return
 		}
 		if lower == "y" {
@@ -275,12 +272,14 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 				return
 			}
 			gen := e.transitionGen
+			e.historyPending = true
 			e.runBackend(func() {
 				remaining := e.app.UndoLastCorner()
 				e.postUI(func() {
 					if e.transitionGen != gen {
 						return
 					}
+					e.historyPending = false
 					if remaining < 0 {
 						remaining = 0
 					}
@@ -449,9 +448,10 @@ func (e *EditorUI) setFeatherSizeAndApply(size int) {
 		return
 	}
 	gen := e.transitionGen
-	e.featherSize = clamp(size, 0, 100)
+	clamped := clamp(size, 0, 100)
+	e.featherSize = clamped
 	e.runBackend(func() {
-		res, err := e.app.SetFeatherSize(FeatherSizeRequest{Size: e.featherSize})
+		res, err := e.app.SetFeatherSize(FeatherSizeRequest{Size: clamped})
 		e.postUI(func() {
 			if e.transitionGen != gen {
 				return

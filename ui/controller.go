@@ -128,6 +128,7 @@ type EditorUI struct {
 	autoContrastPend   bool
 	savingImage        bool
 	openingSaveDialog  bool
+	historyPending     bool
 	statusText         string
 	statusUpdatedAt    time.Time
 	statusOpacity      float32
@@ -708,19 +709,23 @@ func (e *EditorUI) hasOpenModal() bool {
 		e.aboutOpen
 }
 
-func (e *EditorUI) isBusy() bool {
+func (e *EditorUI) isBusyExcludingTouchup() bool {
 	return e.loading ||
 		e.loadingFull ||
 		e.detectingCorners ||
 		e.sam3Detecting ||
 		e.sam3Cropping ||
-		e.touchupPending ||
 		e.descreenPending ||
 		e.dustRemovalPending ||
 		e.autoContrastPend ||
 		e.savingImage ||
 		e.openingSaveDialog ||
-		e.cornerClickPending
+		e.cornerClickPending ||
+		e.historyPending
+}
+
+func (e *EditorUI) isBusy() bool {
+	return e.touchupPending || e.isBusyExcludingTouchup()
 }
 
 func (e *EditorUI) postCropAvailable() bool {
@@ -816,6 +821,7 @@ func (e *EditorUI) beginTransition() uint64 {
 	e.savingImage = false
 	e.openingSaveDialog = false
 	e.cornerClickPending = false
+	e.historyPending = false
 	if e.app != nil {
 		e.app.CancelTouchup()
 		e.app.CancelCornerDetect()
@@ -1350,7 +1356,7 @@ func (e *EditorUI) detectCornersWithGen(transGen uint64) {
 	qual := e.qualityLevel
 	req := CornerDetectRequest{
 		MaxCorners:   e.maxCorners,
-		QualityLevel: float64(qual) / 100.0,
+		QualityLevel: float64(qual),
 		MinDistance:  e.minDistance,
 		AccentValue:  e.accentValue,
 		UseStretch:   e.useStretch,
@@ -2062,7 +2068,7 @@ func (e *EditorUI) handleResetAction() {
 }
 
 func (e *EditorUI) handleHistory(redo bool) {
-	if e.app == nil || !e.imageLoaded {
+	if e.app == nil || !e.imageLoaded || e.isBusyExcludingTouchup() {
 		return
 	}
 	if e.touchupPending {
@@ -2082,6 +2088,7 @@ func (e *EditorUI) handleHistory(redo bool) {
 		}
 	}
 	gen := e.beginTransition()
+	e.historyPending = true
 	e.optimisticCrop = nil
 	e.adjustmentRect = nil
 	e.touchupStrokes = nil
@@ -2097,6 +2104,7 @@ func (e *EditorUI) handleHistory(redo bool) {
 			if e.transitionGen != gen {
 				return
 			}
+			e.historyPending = false
 			if err != nil {
 				e.showError(err)
 				return

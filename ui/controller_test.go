@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -3542,6 +3543,361 @@ func TestTouchupBrushRemainsActiveAfterStrokeWhenConfigured(t *testing.T) {
 		t.Fatalf("expected TouchupRemainsActive=false to deactivate brush and cursor: active=%v cursor=%v", ui.useTouchupTool, ui.touchupCursor)
 	}
 }
+
+type historyBoundaryStubBackend struct {
+	*stubBackend
+	mu                sync.Mutex
+	cropped           bool
+	undoCalls         int
+	redoCalls         int
+	undoCornerCalls   int
+	undoErr           error
+	undoStarted       chan struct{}
+	undoGate          chan struct{}
+	redoStarted       chan struct{}
+	redoGate          chan struct{}
+	undoCornerStarted chan struct{}
+	undoCornerGate    chan struct{}
+	origPreview       string
+	cropPreview       string
+}
+
+func (s *historyBoundaryStubBackend) Undo() (*ProcessResult, error) {
+	s.mu.Lock()
+	s.undoCalls++
+	started, gate, err := s.undoStarted, s.undoGate, s.undoErr
+	s.undoStarted, s.undoGate = nil, nil
+	s.mu.Unlock()
+	if started != nil {
+		close(started)
+	}
+	if gate != nil {
+		<-gate
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.cropped {
+		return &ProcessResult{Changed: false, Message: "Nothing to undo"}, nil
+	}
+	s.cropped = false
+	return &ProcessResult{
+		Changed:   true,
+		Uncropped: true,
+		Preview:   s.origPreview,
+		Width:     240,
+		Height:    180,
+		Message:   "Undone",
+	}, nil
+}
+
+func (s *historyBoundaryStubBackend) Redo() (*ProcessResult, error) {
+	s.mu.Lock()
+	s.redoCalls++
+	started, gate := s.redoStarted, s.redoGate
+	s.redoStarted, s.redoGate = nil, nil
+	s.mu.Unlock()
+	if started != nil {
+		close(started)
+	}
+	if gate != nil {
+		<-gate
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cropped {
+		return &ProcessResult{Changed: false, Message: "Nothing to redo"}, nil
+	}
+	s.cropped = true
+	return &ProcessResult{
+		Changed:   true,
+		Uncropped: false,
+		Preview:   s.cropPreview,
+		Width:     120,
+		Height:    100,
+		Message:   "Redone",
+	}, nil
+}
+
+func (s *historyBoundaryStubBackend) UndoLastCorner() int {
+	s.mu.Lock()
+	s.undoCornerCalls++
+	started, gate := s.undoCornerStarted, s.undoCornerGate
+	s.undoCornerStarted, s.undoCornerGate = nil, nil
+	s.mu.Unlock()
+	if started != nil {
+		close(started)
+	}
+	if gate != nil {
+		<-gate
+	}
+	return 1
+}
+
+func TestRapidUndoRedoAtHistoryBoundaryStaysInSync(t *testing.T) {
+	hb := &historyBoundaryStubBackend{
+		stubBackend: newStubBackend(),
+		cropped:     true,
+		origPreview: "/preview/orig-240x180.jpg",
+		cropPreview: "/preview/crop-120x100.jpg",
+	}
+	ui := NewEditorUI(hb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	flushBackend := func() {
+		t.Helper()
+		done := make(chan struct{})
+		ui.backendJobs <- func() { close(done) }
+		<-done
+		ui.drainUIQueue()
+	}
+
+	ui.imageLoaded = true
+	ui.mode = "normal"
+	ui.canRecrop = true
+	ui.unsavedChanges = true
+	ui.preview = hb.cropPreview
+	ui.realImageDims = image.Pt(120, 100)
+
+	// 1. Rapid Ctrl+Z (plus Ctrl+Y and direct Undo/Redo) while first Undo at boundary is in flight.
+	undoStarted := make(chan struct{})
+	undoGate := make(chan struct{})
+	hb.mu.Lock()
+	hb.undoStarted = undoStarted
+	hb.undoGate = undoGate
+	hb.mu.Unlock()
+
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Z"), Modifiers: key.ModShortcut, State: key.Press})
+	<-undoStarted
+	if !ui.historyPending || !ui.isBusy() {
+		close(undoGate)
+		flushBackend()
+		t.Fatalf("expected historyPending=true and isBusy=true while Undo in flight: pending=%v busy=%v", ui.historyPending, ui.isBusy())
+	}
+
+	// Re-entrant shortcuts and direct Undo/Redo calls must be ignored while job #1 runs.
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Z"), Modifiers: key.ModShortcut, State: key.Press})
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Y"), Modifiers: key.ModShortcut, State: key.Press})
+	ui.Undo()
+	ui.Redo()
+
+	close(undoGate)
+	flushBackend()
+
+	hb.mu.Lock()
+	uCalls, rCalls := hb.undoCalls, hb.redoCalls
+	hb.mu.Unlock()
+	if uCalls != 1 || rCalls != 0 {
+		t.Fatalf("expected exactly 1 Undo and 0 Redo calls during rapid Ctrl+Z, got undo=%d redo=%d", uCalls, rCalls)
+	}
+	if ui.historyPending || ui.isBusy() {
+		t.Fatalf("historyPending remained stuck after Undo: pending=%v busy=%v", ui.historyPending, ui.isBusy())
+	}
+	if ui.canRecrop || ui.canSave() || ui.unsavedChanges || ui.preview != hb.origPreview || ui.realImageDims != image.Pt(240, 180) {
+		t.Fatalf("UI desynced from backend after rapid Ctrl+Z at boundary: canRecrop=%v canSave=%v unsaved=%v preview=%q dims=%v",
+			ui.canRecrop, ui.canSave(), ui.unsavedChanges, ui.preview, ui.realImageDims)
+	}
+
+	// Subsequent Ctrl+Z at empty stack clears historyPending cleanly and shows status.
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Z"), Modifiers: key.ModShortcut, State: key.Press})
+	flushBackend()
+	if ui.historyPending || ui.isBusy() || ui.statusText != "Nothing to undo" {
+		t.Fatalf("boundary no-op Undo left bad state: pending=%v busy=%v status=%q", ui.historyPending, ui.isBusy(), ui.statusText)
+	}
+
+	// 2. Rapid Ctrl+Y at Redo boundary must keep UI synced to re-cropped state.
+	redoStarted := make(chan struct{})
+	redoGate := make(chan struct{})
+	hb.mu.Lock()
+	hb.redoStarted = redoStarted
+	hb.redoGate = redoGate
+	hb.mu.Unlock()
+
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Y"), Modifiers: key.ModShortcut, State: key.Press})
+	<-redoStarted
+	if !ui.historyPending || !ui.isBusy() {
+		close(redoGate)
+		flushBackend()
+		t.Fatalf("expected historyPending=true and isBusy=true while Redo in flight: pending=%v busy=%v", ui.historyPending, ui.isBusy())
+	}
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Y"), Modifiers: key.ModShortcut, State: key.Press})
+	ui.Redo()
+
+	close(redoGate)
+	flushBackend()
+
+	hb.mu.Lock()
+	rCalls = hb.redoCalls
+	hb.mu.Unlock()
+	if rCalls != 1 {
+		t.Fatalf("expected exactly 1 Redo call during rapid Ctrl+Y, got %d", rCalls)
+	}
+	if ui.historyPending || ui.isBusy() {
+		t.Fatalf("historyPending remained stuck after Redo: pending=%v busy=%v", ui.historyPending, ui.isBusy())
+	}
+	if !ui.canRecrop || !ui.canSave() || !ui.unsavedChanges || ui.preview != hb.cropPreview || ui.realImageDims != image.Pt(120, 100) {
+		t.Fatalf("UI desynced from backend after rapid Ctrl+Y at boundary: canRecrop=%v canSave=%v unsaved=%v preview=%q dims=%v",
+			ui.canRecrop, ui.canSave(), ui.unsavedChanges, ui.preview, ui.realImageDims)
+	}
+
+	// Subsequent Ctrl+Y at empty redo stack clears historyPending cleanly.
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Y"), Modifiers: key.ModShortcut, State: key.Press})
+	flushBackend()
+	if ui.historyPending || ui.isBusy() || ui.statusText != "Nothing to redo" {
+		t.Fatalf("boundary no-op Redo left bad state: pending=%v busy=%v status=%q", ui.historyPending, ui.isBusy(), ui.statusText)
+	}
+
+	// 3. Backend Undo error must still clear historyPending.
+	hb.mu.Lock()
+	hb.undoErr = fmt.Errorf("undo failed")
+	hb.mu.Unlock()
+	ui.Undo()
+	flushBackend()
+	if ui.historyPending || ui.isBusy() || ui.errorMessage != "undo failed" {
+		t.Fatalf("Undo error left bad state: pending=%v busy=%v err=%q", ui.historyPending, ui.isBusy(), ui.errorMessage)
+	}
+	ui.errorMessage = ""
+	hb.mu.Lock()
+	hb.undoErr = nil
+	hb.mu.Unlock()
+
+	// 4. UndoLastCorner sets historyPending so rapid Ctrl+Y cannot drop its UI sync.
+	ui.mode = "corner"
+	ui.canRecrop = false
+	ui.cornerCount = 2
+	ui.selectedCornerPts = []image.Point{{10, 10}, {20, 20}}
+	ucStarted := make(chan struct{})
+	ucGate := make(chan struct{})
+	hb.mu.Lock()
+	hb.undoCornerStarted = ucStarted
+	hb.undoCornerGate = ucGate
+	redoBefore := hb.redoCalls
+	hb.mu.Unlock()
+
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Z"), Modifiers: key.ModShortcut, State: key.Press})
+	<-ucStarted
+	if !ui.historyPending || !ui.isBusy() {
+		close(ucGate)
+		flushBackend()
+		t.Fatalf("expected historyPending=true while UndoLastCorner in flight")
+	}
+	ui.handleEditorKeyDown(key.Event{Name: key.Name("Y"), Modifiers: key.ModShortcut, State: key.Press})
+	close(ucGate)
+	flushBackend()
+
+	hb.mu.Lock()
+	redoAfter := hb.redoCalls
+	hb.mu.Unlock()
+	if ui.historyPending || ui.cornerCount != 1 || len(ui.selectedCornerPts) != 1 || redoAfter != redoBefore {
+		t.Fatalf("UndoLastCorner did not block rapid Ctrl+Y or failed to sync: pending=%v count=%d pts=%d redoDelta=%d",
+			ui.historyPending, ui.cornerCount, len(ui.selectedCornerPts), redoAfter-redoBefore)
+	}
+}
+
+type featherCaptureStubBackend struct {
+	*stubBackend
+	mu    sync.Mutex
+	sizes []int
+}
+
+func (s *featherCaptureStubBackend) SetFeatherSize(req FeatherSizeRequest) (*ProcessResult, error) {
+	s.mu.Lock()
+	s.sizes = append(s.sizes, req.Size)
+	s.mu.Unlock()
+	return &ProcessResult{Message: fmt.Sprintf("feather=%d", req.Size)}, nil
+}
+
+func TestSetFeatherSizeAndApplyNoDataRaceUnderRapidUpdates(t *testing.T) {
+	fb := &featherCaptureStubBackend{stubBackend: newStubBackend()}
+	ui := NewEditorUI(fb, nil, Config{AppVersion: "test"})
+	ui.InitOnStartup()
+
+	ui.imageLoaded = true
+	ui.mode = "disc"
+	ui.discActive = true
+	ui.discRadius = 60
+
+	// Rapidly enqueue feather updates while concurrently mutating ui.featherSize on
+	// the UI thread (simulating slider drags / rapid +/- / Shift+Wheel).
+	inputs := make([]int, 0, 103)
+	want := make([]int, 0, 103)
+	for i := 0; i <= 100; i++ {
+		inputs = append(inputs, i)
+		want = append(want, i)
+	}
+	inputs = append(inputs, -5, 150)
+	want = append(want, 0, 100)
+
+	for _, sz := range inputs {
+		ui.setFeatherSizeAndApply(sz)
+		// Simulate immediate UI-side slider overwrite before backendWorker reads closure state.
+		ui.featherSize = 42
+	}
+
+	done := make(chan struct{})
+	ui.backendJobs <- func() { close(done) }
+	<-done
+	ui.drainUIQueue()
+
+	fb.mu.Lock()
+	got := append([]int(nil), fb.sizes...)
+	fb.mu.Unlock()
+
+	if len(got) != len(want) {
+		t.Fatalf("SetFeatherSize call count = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("SetFeatherSize[%d] = %d, want %d (closure read mutated featherSize?)", i, got[i], want[i])
+		}
+	}
+}
+
+type detectReqCaptureStubBackend struct {
+	*stubBackend
+	reqs []CornerDetectRequest
+}
+
+func (s *detectReqCaptureStubBackend) DetectCorners(req CornerDetectRequest) (*ProcessResult, error) {
+	s.reqs = append(s.reqs, req)
+	return s.stubBackend.DetectCorners(req)
+}
+
+func TestDetectCornersPassesUnscaledQualityLevel(t *testing.T) {
+	db := &detectReqCaptureStubBackend{stubBackend: newStubBackend()}
+	ui := NewEditorUI(db, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "corner_quality.png", 240, 180)
+	ui.LoadFile(scan)
+
+	// Default qualityLevel is 1 (on the 1..100 slider); App.DetectCorners divides by 100.0 itself.
+	if len(db.reqs) != 1 {
+		t.Fatalf("expected 1 DetectCorners call on Corner mode load, got %d", len(db.reqs))
+	}
+	if db.reqs[0].QualityLevel != 1.0 {
+		t.Fatalf("default QualityLevel = %v, want 1.0 (unscaled 1..100)", db.reqs[0].QualityLevel)
+	}
+	if ui.cornerEntry == nil || ui.cornerEntry.QualityLevel != 1 {
+		t.Fatalf("cornerEntry.QualityLevel = %+v, want 1", ui.cornerEntry)
+	}
+
+	for _, qual := range []int{25, 100} {
+		ui.qualityLevel = qual
+		ui.handleDetectCorners()
+		got := db.reqs[len(db.reqs)-1].QualityLevel
+		if got != float64(qual) {
+			t.Fatalf("qualityLevel=%d: DetectCorners req.QualityLevel = %v, want %v", qual, got, float64(qual))
+		}
+		if ui.cornerEntry == nil || ui.cornerEntry.QualityLevel != qual {
+			t.Fatalf("qualityLevel=%d: cornerEntry.QualityLevel = %+v, want %d", qual, ui.cornerEntry, qual)
+		}
+	}
+}
+
 
 
 
