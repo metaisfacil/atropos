@@ -79,13 +79,17 @@ type sam3Engine interface {
 
 // sam3State groups SAM3 bookkeeping on App.
 type sam3State struct {
-	// mu protects cancel, gen and progress; they are touched from the UI
-	// goroutine (CancelSAM3, SAM3Progress) while a detection runs on the
-	// backend worker.
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	gen      uint64
-	progress SAM3Progress
+	// mu protects cancel, gen, cancelSeq, inFlight, progress, and engine; they
+	// are touched from the UI goroutine (CancelSAM3, SAM3CancelSeq,
+	// SAM3Progress, SAM3Status) while backend operations run on the backend
+	// worker.
+	// Canonical lock order when both are acquired: touchupMu -> sam3.mu.
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	gen       uint64
+	cancelSeq uint64
+	inFlight  int
+	progress  SAM3Progress
 
 	engine sam3Engine
 
@@ -103,13 +107,24 @@ type sam3State struct {
 }
 
 func (a *App) sam3EngineOrDefault() sam3Engine {
-	if a.sam3.engine == nil {
-		a.touchupMu.Lock()
-		prec := a.sam3Precision
-		a.touchupMu.Unlock()
-		a.sam3.engine = newONNXSAM3Engine(a.logf, prec)
+	a.sam3.mu.Lock()
+	if eng := a.sam3.engine; eng != nil {
+		a.sam3.mu.Unlock()
+		return eng
 	}
-	return a.sam3.engine
+	a.sam3.mu.Unlock()
+
+	// Acquire in canonical order (touchupMu -> sam3.mu) so lazy init observes
+	// the latest sam3Precision atomically with GetAllSettings / SaveAllSettings.
+	a.touchupMu.Lock()
+	a.sam3.mu.Lock()
+	if a.sam3.engine == nil {
+		a.sam3.engine = newONNXSAM3Engine(a.logf, a.sam3Precision)
+	}
+	eng := a.sam3.engine
+	a.sam3.mu.Unlock()
+	a.touchupMu.Unlock()
+	return eng
 }
 
 // clearSAM3Detections drops cached detections (document load/reset paths).
@@ -133,18 +148,36 @@ func (a *App) sam3Matches(img *image.NRGBA) bool {
 	return a.sam3.preWarp && a.warpedImage == nil && a.sam3.sourceSize == img.Bounds().Size()
 }
 
-// CancelSAM3 aborts an in-flight SAM3 download or detection. Safe to call
-// from any goroutine; returns true when something was cancelled.
+// CancelSAM3 aborts an in-flight SAM3 download, detection, or crop. Safe to
+// call from any goroutine; returns true when an active op was cancelled.
 func (a *App) CancelSAM3() bool {
 	a.sam3.mu.Lock()
+	// Bump cancelSeq only while a SAM3 op is active/unwinding so queued reset
+	// jobs on backendWorker (which execute with inFlight == 0 and cancel == nil)
+	// cannot falsely abort a newer SAM3 op queued after them.
+	if a.sam3.inFlight > 0 || a.sam3.cancel != nil {
+		a.sam3.cancelSeq++
+	}
+	a.sam3.gen++
 	fn := a.sam3.cancel
 	a.sam3.cancel = nil
+	a.sam3.progress = SAM3Progress{}
 	a.sam3.mu.Unlock()
 	if fn != nil {
 		fn()
 		return true
 	}
 	return false
+}
+
+// SAM3CancelSeq returns a monotonically increasing counter bumped by every
+// CancelSAM3 call, allowing callers that queue SAM3 work asynchronously to
+// skip jobs cancelled before they start. Safe to call from any goroutine.
+func (a *App) SAM3CancelSeq() uint64 {
+	a.sam3.mu.Lock()
+	seq := a.sam3.cancelSeq
+	a.sam3.mu.Unlock()
+	return seq
 }
 
 // SAM3Progress returns a snapshot of the running SAM3 operation. Safe to call
@@ -198,9 +231,30 @@ func ParseSAM3Prompts(s string) []string {
 	return normalizeSAM3Prompts(strings.FieldsFunc(s, f))
 }
 
-func (a *App) beginSAM3Op(initialStage string) (context.Context, func(), func(stage string, done, total int64)) {
-	ctx, cancel := context.WithCancel(context.Background())
+func (a *App) enterSAM3Op(checkSeq bool, wantCancelSeq uint64) (uint64, func(), bool) {
 	a.sam3.mu.Lock()
+	if checkSeq && a.sam3.cancelSeq != wantCancelSeq {
+		a.sam3.mu.Unlock()
+		return 0, nil, false
+	}
+	startSeq := a.sam3.cancelSeq
+	a.sam3.inFlight++
+	a.sam3.mu.Unlock()
+	leave := func() {
+		a.sam3.mu.Lock()
+		a.sam3.inFlight--
+		a.sam3.mu.Unlock()
+	}
+	return startSeq, leave, true
+}
+
+func (a *App) beginSAM3Op(initialStage string, startSeq uint64) (context.Context, uint64, func(), func(stage string, done, total int64), bool) {
+	a.sam3.mu.Lock()
+	if a.sam3.cancelSeq != startSeq {
+		a.sam3.mu.Unlock()
+		return nil, 0, nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	if a.sam3.cancel != nil {
 		a.sam3.cancel()
 	}
@@ -219,12 +273,50 @@ func (a *App) beginSAM3Op(initialStage string) (context.Context, func(), func(st
 		cancel()
 	}
 	progress := func(stage string, d, t int64) { a.setSAM3Progress(gen, stage, d, t) }
-	return ctx, done, progress
+	return ctx, gen, done, progress, true
+}
+
+func (a *App) isSAM3OpCancelled(ctx context.Context, gen uint64) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	a.sam3.mu.Lock()
+	stale := a.sam3.gen != gen
+	a.sam3.mu.Unlock()
+	return stale
+}
+
+// claimSAM3OpCommit atomically checks that the op has not been cancelled and
+// closes its cancellation window immediately before committing state changes.
+func (a *App) claimSAM3OpCommit(ctx context.Context, gen uint64) bool {
+	a.sam3.mu.Lock()
+	defer a.sam3.mu.Unlock()
+	if (ctx != nil && ctx.Err() != nil) || a.sam3.gen != gen {
+		return false
+	}
+	a.sam3.cancel = nil
+	return true
 }
 
 // SAM3Detect segments the working image with the given text prompts and
 // returns the distinct objects found. It does not modify image state.
 func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
+	return a.sam3Detect(req, false, 0)
+}
+
+// SAM3DetectSeq runs SAM3Detect only if CancelSAM3 has not been called since
+// cancelSeq was observed; otherwise it immediately returns context.Canceled.
+func (a *App) SAM3DetectSeq(req SAM3DetectRequest, cancelSeq uint64) (*SAM3DetectResult, error) {
+	return a.sam3Detect(req, true, cancelSeq)
+}
+
+func (a *App) sam3Detect(req SAM3DetectRequest, checkSeq bool, wantCancelSeq uint64) (*SAM3DetectResult, error) {
+	startSeq, leave, ok := a.enterSAM3Op(checkSeq, wantCancelSeq)
+	if !ok {
+		return nil, context.Canceled
+	}
+	defer leave()
+
 	img := a.workingImage()
 	if img == nil {
 		return nil, fmt.Errorf("no image loaded")
@@ -241,6 +333,9 @@ func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
 
 	key := fmt.Sprintf("%s|%q|%.3f", status.Precision, prompts, conf)
 	if a.sam3Matches(img) && a.sam3.key == key && !needOrient {
+		if a.SAM3CancelSeq() != startSeq {
+			return nil, context.Canceled
+		}
 		res := a.sam3Result()
 		res.Cached = true
 		return res, nil
@@ -253,12 +348,15 @@ func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
 		return nil, ErrSAM3OrientAssetsMissing
 	}
 
-	ctx, finish, progress := a.beginSAM3Op("Preparing SAM3…")
+	ctx, gen, finish, progress, ok := a.beginSAM3Op("Preparing SAM3…", startSeq)
+	if !ok {
+		return nil, context.Canceled
+	}
 	defer finish()
 
 	if needCore {
 		if err := engine.Ensure(ctx, progress); err != nil {
-			if ctx.Err() != nil {
+			if a.isSAM3OpCancelled(ctx, gen) {
 				return nil, context.Canceled
 			}
 			return nil, fmt.Errorf("downloading SAM3 models: %w", err)
@@ -266,13 +364,16 @@ func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
 	}
 	if needOrient {
 		if err := engine.EnsureOrient(ctx, progress); err != nil {
-			if ctx.Err() != nil {
+			if a.isSAM3OpCancelled(ctx, gen) {
 				return nil, context.Canceled
 			}
 			return nil, fmt.Errorf("downloading auto-rotation models: %w", err)
 		}
 	}
 
+	if a.isSAM3OpCancelled(ctx, gen) {
+		return nil, context.Canceled
+	}
 	if a.sam3Matches(img) && a.sam3.key == key {
 		res := a.sam3Result()
 		res.Cached = true
@@ -282,7 +383,7 @@ func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
 	start := time.Now()
 	instances, err := engine.Detect(ctx, img, prompts, conf, progress)
 	if err != nil {
-		if ctx.Err() != nil {
+		if a.isSAM3OpCancelled(ctx, gen) {
 			return nil, context.Canceled
 		}
 		return nil, fmt.Errorf("SAM3 detection failed: %w", err)
@@ -290,7 +391,11 @@ func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
 	progress("Isolating objects…", 0, 0)
 	b := img.Bounds()
 	objects := segment.Extract(instances, b.Dx(), b.Dy(), segment.Options{})
-	if ctx.Err() != nil {
+	if a.isSAM3OpCancelled(ctx, gen) {
+		return nil, context.Canceled
+	}
+	thumbs := buildSAM3Thumbnails(img, objects)
+	if !a.claimSAM3OpCommit(ctx, gen) {
 		return nil, context.Canceled
 	}
 	a.logf("SAM3Detect: %d prompts, %d instances, %d objects in %s", len(prompts), len(instances), len(objects), time.Since(start).Round(time.Millisecond))
@@ -300,7 +405,7 @@ func (a *App) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
 	a.sam3.sourceSize = b.Size()
 	a.sam3.key = key
 	a.sam3.objects = objects
-	a.sam3.thumbs = buildSAM3Thumbnails(img, objects)
+	a.sam3.thumbs = thumbs
 	a.sam3.device = engine.Status().Device
 	return a.sam3Result(), nil
 }
@@ -401,6 +506,22 @@ func sam3CropRectApply(r segment.RotatedRect, useNonRect bool, marginPx int, non
 
 // SAM3Crop commits the deskewed crop of a detected object.
 func (a *App) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
+	return a.sam3Crop(req, false, 0)
+}
+
+// SAM3CropSeq runs SAM3Crop only if CancelSAM3 has not been called since
+// cancelSeq was observed; otherwise it immediately returns context.Canceled.
+func (a *App) SAM3CropSeq(req SAM3CropRequest, cancelSeq uint64) (*ProcessResult, error) {
+	return a.sam3Crop(req, true, cancelSeq)
+}
+
+func (a *App) sam3Crop(req SAM3CropRequest, checkSeq bool, wantCancelSeq uint64) (*ProcessResult, error) {
+	startSeq, leave, ok := a.enterSAM3Op(checkSeq, wantCancelSeq)
+	if !ok {
+		return nil, context.Canceled
+	}
+	defer leave()
+
 	a.logf("SAM3Crop: index=%d margin=%d nonRectMarginPct=%.1f autoRotate=%v", req.Index, req.Margin, req.NonRectMarginPct, req.AutoRotate)
 	a.cancelTouchup()
 	img := a.workingImage()
@@ -417,6 +538,8 @@ func (a *App) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
 	useNonRectMargin := obj.IsNonRectangular || obj.HoleCount > 0
 
 	var (
+		engine       sam3Engine
+		status       SAM3Status
 		rect         segment.RotatedRect
 		quarterTurns int
 		textDriven   bool
@@ -424,24 +547,40 @@ func (a *App) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
 	)
 
 	if req.AutoRotate {
-		engine := a.sam3EngineOrDefault()
-		status := engine.Status()
+		engine = a.sam3EngineOrDefault()
+		status = engine.Status()
 		if !status.OrientReady && !req.AllowDownload {
 			return nil, ErrSAM3OrientAssetsMissing
 		}
-		ctx, finish, progress := a.beginSAM3Op("Auto-rotating object…")
-		defer finish()
+	}
 
+	initialStage := "Cropping object…"
+	if req.AutoRotate {
+		initialStage = "Auto-rotating object…"
+	}
+	ctx, gen, finish, progress, ok := a.beginSAM3Op(initialStage, startSeq)
+	if !ok {
+		return nil, context.Canceled
+	}
+	defer finish()
+
+	if req.AutoRotate {
 		if !status.OrientReady {
 			if err := engine.EnsureOrient(ctx, progress); err != nil {
-				if ctx.Err() != nil {
+				if a.isSAM3OpCancelled(ctx, gen) {
 					return nil, context.Canceled
 				}
 				return nil, fmt.Errorf("downloading auto-rotation models: %w", err)
 			}
 		}
+		if a.isSAM3OpCancelled(ctx, gen) {
+			return nil, context.Canceled
+		}
 
 		cutout := obj.Mask.CutoutOnWhite(img, obj.Bounds, sam3OrientCutoutSide)
+		if a.isSAM3OpCancelled(ctx, gen) {
+			return nil, context.Canceled
+		}
 		useText := obj.IsNonRectangular || obj.ClippedSides >= 2
 		ores, oerr := engine.Orient(ctx, sam3.OrientInput{
 			Cutout:    cutout,
@@ -449,12 +588,12 @@ func (a *App) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
 			UseText:   useText,
 		}, progress)
 		if oerr != nil {
-			if ctx.Err() != nil {
+			if a.isSAM3OpCancelled(ctx, gen) {
 				return nil, context.Canceled
 			}
 			return nil, fmt.Errorf("auto-rotation failed: %w", oerr)
 		}
-		if ctx.Err() != nil {
+		if a.isSAM3OpCancelled(ctx, gen) {
 			return nil, context.Canceled
 		}
 		a.logf("SAM3Crop orient: useText=%v textDriven=%v angle=%.2f turns=%d boxes=%d inliers=%d conf=%.2f",
@@ -473,13 +612,31 @@ func (a *App) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a.isSAM3OpCancelled(ctx, gen) {
+		return nil, context.Canceled
+	}
 
 	out, oob := segment.CropRotated(img, rect)
+	if a.isSAM3OpCancelled(ctx, gen) {
+		return nil, context.Canceled
+	}
 	if a.warpFillMode != "clamp" {
-		out = a.applyWarpFill(out, oob)
+		out, err = a.applyWarpFillContext(ctx, out, oob)
+		if err != nil {
+			if a.isSAM3OpCancelled(ctx, gen) || errors.Is(err, context.Canceled) {
+				return nil, context.Canceled
+			}
+			return nil, err
+		}
+	}
+	if a.isSAM3OpCancelled(ctx, gen) {
+		return nil, context.Canceled
 	}
 	if quarterTurns != 0 {
 		out = imageops.RotateQuarterTurns(out, quarterTurns)
+	}
+	if !a.claimSAM3OpCommit(ctx, gen) {
+		return nil, context.Canceled
 	}
 
 	descreenReset := a.descreenResultImage != nil

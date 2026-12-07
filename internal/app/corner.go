@@ -383,6 +383,28 @@ func (a *App) warpFromCorners(corners []image.Point) (*image.NRGBA, int, int, er
 // applyWarpFill fills out-of-bounds pixels (marked in oobMask) according to
 // the configured warpFillMode.
 func (a *App) applyWarpFill(img *image.NRGBA, oobMask *image.Alpha) *image.NRGBA {
+	out, _ := a.applyWarpFillWith(context.Background(), img, oobMask, patchMatchFill)
+	return out
+}
+
+// applyWarpFillContext fills out-of-bounds pixels like applyWarpFill while
+// honouring ctx cancellation (including during PatchMatch outpainting).
+func (a *App) applyWarpFillContext(ctx context.Context, img *image.NRGBA, oobMask *image.Alpha) (*image.NRGBA, error) {
+	return a.applyWarpFillWith(ctx, img, oobMask, patchMatchFill)
+}
+
+func (a *App) applyWarpFillWith(
+	ctx context.Context,
+	img *image.NRGBA,
+	oobMask *image.Alpha,
+	fillFn func(context.Context, *image.NRGBA, *image.Alpha, int, int) (*image.NRGBA, error),
+) (*image.NRGBA, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Fast path: nothing is OOB.
 	hasOOB := false
 	for _, v := range oobMask.Pix {
@@ -392,29 +414,49 @@ func (a *App) applyWarpFill(img *image.NRGBA, oobMask *image.Alpha) *image.NRGBA
 		}
 	}
 	if !hasOOB {
-		return img
+		return img, nil
 	}
 
 	if a.warpFillMode == "outpaint" {
-		out, _ := patchMatchFill(context.Background(), img, oobMask, 9, 5)
+		out, err := fillFn(ctx, img, oobMask, 9, 5)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if out == nil {
+				out = img
+			}
+			return out, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if out == nil {
 			out = img
 		}
 		a.logf("applyWarpFill: outpaint OK")
-		return out
+		return out, nil
 	}
 
 	// Solid fill: paint OOB pixels with warpFillColor.
 	b := img.Bounds()
 	fc := a.warpFillColor
 	for y := b.Min.Y; y < b.Max.Y; y++ {
+		if y&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		for x := b.Min.X; x < b.Max.X; x++ {
 			if oobMask.AlphaAt(x, y).A > 0 {
 				img.SetNRGBA(x, y, fc)
 			}
 		}
 	}
-	return img
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return img, nil
 }
 
 // CancelCornerDetect cancels any in-flight DetectCorners call. Safe to call

@@ -56,12 +56,13 @@ func (e *onnxSAM3Engine) configSnapshot() sam3.Config {
 func (e *onnxSAM3Engine) Status() SAM3Status {
 	e.mu.Lock()
 	cfg := e.cfg
-	loaded := e.model != nil
-	device := ""
-	if e.model != nil {
-		device = e.model.Device()
-	}
+	model := e.model
 	e.mu.Unlock()
+	loaded := model != nil
+	device := ""
+	if model != nil {
+		device = model.Device()
+	}
 
 	st := sam3.CheckAssets(cfg)
 	ost := sam3.CheckOrientAssets(cfg)

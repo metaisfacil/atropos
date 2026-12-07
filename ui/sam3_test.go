@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"gioui.org/io/input"
 	"gioui.org/io/key"
@@ -544,5 +547,247 @@ func TestSAM3DeleteModelsConfirmationAndFlow(t *testing.T) {
 	ui.SAM3Detect()
 	if ui.confirmDialog == nil {
 		t.Fatal("expected download confirmation modal after deleting SAM3 models")
+	}
+}
+
+type blockingSAM3Backend struct {
+	*stubBackend
+
+	mu             sync.Mutex
+	statusStarted  chan struct{}
+	statusRelease  chan struct{}
+	statusResult   SAM3Status
+	detect1Entered chan struct{}
+	detect1Release chan struct{}
+	detectCalls    int
+	cropCalls      int
+	deleteCalls    int
+	cancelCalls    int
+}
+
+func (b *blockingSAM3Backend) SAM3Status() SAM3Status {
+	b.mu.Lock()
+	started := b.statusStarted
+	release := b.statusRelease
+	b.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+	if release != nil {
+		<-release
+	}
+	b.mu.Lock()
+	st := b.statusResult
+	b.mu.Unlock()
+	return st
+}
+
+func (b *blockingSAM3Backend) SAM3Detect(req SAM3DetectRequest) (*SAM3DetectResult, error) {
+	b.mu.Lock()
+	b.detectCalls++
+	call := b.detectCalls
+	entered := b.detect1Entered
+	release := b.detect1Release
+	b.mu.Unlock()
+	if call == 1 && release != nil {
+		if entered != nil {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+		}
+		<-release
+		return nil, context.Canceled
+	}
+	return &SAM3DetectResult{Objects: makeSAM3TestObjects(2), Device: "DirectML"}, nil
+}
+
+func (b *blockingSAM3Backend) SAM3Crop(req SAM3CropRequest) (*ProcessResult, error) {
+	b.mu.Lock()
+	b.cropCalls++
+	b.mu.Unlock()
+	return &ProcessResult{Message: "cropped"}, nil
+}
+
+func (b *blockingSAM3Backend) CancelSAM3() bool {
+	b.mu.Lock()
+	b.cancelCalls++
+	b.mu.Unlock()
+	return true
+}
+
+func (b *blockingSAM3Backend) DeleteSAM3Models() (*SAM3DeleteResult, error) {
+	b.mu.Lock()
+	b.deleteCalls++
+	b.mu.Unlock()
+	return &SAM3DeleteResult{Message: "deleted"}, nil
+}
+
+func TestSAM3OptionsOpenDuringActiveDetectDoesNotBlockUI(t *testing.T) {
+	sb := newStubBackend()
+	bb := &blockingSAM3Backend{
+		stubBackend:   sb,
+		statusStarted: make(chan struct{}, 1),
+		statusRelease: make(chan struct{}),
+		statusResult: SAM3Status{
+			Ready:       true,
+			Loaded:      true,
+			Device:      "DirectML",
+			OrientReady: true,
+			Precision:   "q8",
+			Dir:         "/cache/sam3",
+		},
+	}
+
+	ui := NewEditorUI(bb, nil, Config{AppVersion: "test"})
+	ui.syncJobs = true
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "sam3-nonblock.png", 320, 200)
+	ui.handleModeSwitch("sam3")
+	ui.loadFile(scan, false)
+
+	// Switch to async mode and simulate active inference while user opens Options.
+	ui.syncJobs = false
+	ui.sam3Detecting = true
+	ui.optionsState.open(ui)
+	ui.optionsState.activeTab = "modes"
+
+	frameDone := make(chan struct{})
+	go func() {
+		renderTestFrame(ui, 1200, 800)
+		close(frameDone)
+	}()
+
+	select {
+	case <-frameDone:
+	case <-time.After(500 * time.Millisecond):
+		close(bb.statusRelease)
+		t.Fatal("rendering Options/SAM3 panel blocked on SAM3Status() during active inference")
+	}
+
+	select {
+	case <-bb.statusStarted:
+	case <-time.After(500 * time.Millisecond):
+		close(bb.statusRelease)
+		t.Fatal("expected async refreshSAM3Status goroutine to query SAM3Status()")
+	}
+
+	close(bb.statusRelease)
+
+	// Wait for the async status callback to land in uiQueue and apply it.
+	select {
+	case fn := <-ui.uiQueue:
+		if fn != nil {
+			fn()
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async SAM3Status callback")
+	}
+	ui.drainUIQueue()
+
+	if !ui.sam3Status.Loaded || ui.sam3Status.Device != "DirectML" {
+		t.Fatalf("expected async SAM3Status applied, got %+v", ui.sam3Status)
+	}
+
+	// Verify stale async refresh is discarded if a newer setSAM3Status landed first.
+	bb.mu.Lock()
+	bb.statusStarted = make(chan struct{}, 1)
+	bb.statusRelease = make(chan struct{})
+	bb.statusResult = SAM3Status{Ready: false, Precision: "q8", Dir: "/stale"}
+	bb.mu.Unlock()
+
+	ui.sam3StatusLoaded = false
+	ui.refreshSAM3Status()
+	select {
+	case <-bb.statusStarted:
+	case <-time.After(500 * time.Millisecond):
+		close(bb.statusRelease)
+		t.Fatal("expected second refreshSAM3Status call")
+	}
+	ui.setSAM3Status(SAM3Status{Ready: true, Precision: "fp16", Dir: "/fresh"})
+	close(bb.statusRelease)
+
+	select {
+	case fn := <-ui.uiQueue:
+		if fn != nil {
+			fn()
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stale SAM3Status callback")
+	}
+	ui.drainUIQueue()
+
+	if ui.sam3Status.Precision != "fp16" || ui.sam3Status.Dir != "/fresh" {
+		t.Fatalf("stale async SAM3Status overwrote newer status: got %+v", ui.sam3Status)
+	}
+}
+
+func TestSAM3QueuedOpCancelledBeforeExecutionSkipped(t *testing.T) {
+	sb := newStubBackend()
+	bb := &blockingSAM3Backend{
+		stubBackend:    sb,
+		statusResult:   SAM3Status{Ready: true, OrientReady: true, Precision: "q8", Dir: "/cache/sam3"},
+		detect1Entered: make(chan struct{}, 1),
+		detect1Release: make(chan struct{}),
+	}
+
+	ui := NewEditorUI(bb, nil, Config{AppVersion: "test"})
+	ui.syncJobs = true
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "sam3-q-ui.png", 320, 200)
+	ui.handleModeSwitch("sam3")
+	ui.loadFile(scan, false)
+	ui.syncJobs = false
+
+	// Start Detect #1; it blocks inside backendWorker simulating ORT unwinding.
+	ui.startSAM3Detect(false)
+	select {
+	case <-bb.detect1Entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Detect #1 to enter backend")
+	}
+
+	// Cancel Detect #1 while it is still unwinding, then queue Detect #2 and
+	// cancel Detect #2 BEFORE Detect #1 exits.
+	ui.cancelSAM3()
+	ui.startSAM3Detect(false)
+	ui.cancelSAM3()
+
+	// Also queue a SAM3Crop behind unwinding Detect #1 and cancel it via
+	// deleteSAM3Models BEFORE Detect #1 exits.
+	ui.sam3Objects = makeSAM3TestObjects(2)
+	ui.startSAM3Crop(0, false)
+	ui.deleteSAM3Models()
+
+	// Unblock Detect #1 and drain backendWorker via a barrier job.
+	close(bb.detect1Release)
+	barrier := make(chan struct{})
+	ui.runBackend(func() { close(barrier) })
+	select {
+	case <-barrier:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for backendWorker barrier")
+	}
+	ui.drainUIQueue()
+
+	bb.mu.Lock()
+	detCalls := bb.detectCalls
+	cropCalls := bb.cropCalls
+	delCalls := bb.deleteCalls
+	bb.mu.Unlock()
+
+	if detCalls != 1 {
+		t.Fatalf("detectCalls = %d, want 1 (cancelled queued Detect #2 must be skipped)", detCalls)
+	}
+	if cropCalls != 0 {
+		t.Fatalf("cropCalls = %d, want 0 (cancelled queued Crop must be skipped)", cropCalls)
+	}
+	if delCalls != 1 {
+		t.Fatalf("deleteCalls = %d, want 1", delCalls)
 	}
 }

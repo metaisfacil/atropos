@@ -81,9 +81,12 @@ func (a *App) GetAllSettings() AllSettings {
 	s = sanitizeSettings(s)
 	a.touchupMu.Lock()
 	a.applyBackendSettingsLocked(s)
+	a.sam3.mu.Lock()
+	sam3Eng := a.sam3.engine
+	a.sam3.mu.Unlock()
 	a.touchupMu.Unlock()
-	if a.sam3.engine != nil {
-		a.sam3.engine.SetPrecision(s.SAM3Precision)
+	if sam3Eng != nil {
+		sam3Eng.SetPrecision(s.SAM3Precision)
 	}
 	s.Initialized = true
 	a.logf("GetAllSettings: loaded from %s", path)
@@ -179,9 +182,12 @@ func (a *App) SaveAllSettings(s AllSettings) error {
 		a.redoStack = nil
 	}
 	a.applyBackendSettingsLocked(s)
+	a.sam3.mu.Lock()
+	sam3Eng := a.sam3.engine
+	a.sam3.mu.Unlock()
 	a.touchupMu.Unlock()
-	if a.sam3.engine != nil {
-		a.sam3.engine.SetPrecision(s.SAM3Precision)
+	if sam3Eng != nil {
+		sam3Eng.SetPrecision(s.SAM3Precision)
 	}
 
 	// Persist to file.

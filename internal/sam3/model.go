@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"atropos/internal/onnxrt"
 )
@@ -57,8 +58,9 @@ type Model struct {
 	vision  *onnxrt.Session
 	text    *onnxrt.Session
 	decoder *onnxrt.Session
-	tok     *Tokenizer
-	device  string
+	tok        *Tokenizer
+	device     string
+	deviceAtom atomic.Pointer[string]
 
 	textCache map[string]cachedText
 }
@@ -275,15 +277,26 @@ func (m *Model) buildSessions(device string) error {
 	m.vision = vis
 	m.text = txt
 	m.decoder = dec
-	m.device = device
+	m.setDeviceLocked(device)
 	return nil
 }
 
+func (m *Model) setDeviceLocked(device string) {
+	m.device = device
+	d := device
+	m.deviceAtom.Store(&d)
+}
+
 // Device returns the active execution provider ("CUDA", "DirectML", or "CPU").
+// It is lock-free so status queries never block while Detect holds m.mu.
 func (m *Model) Device() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.device
+	if m == nil {
+		return ""
+	}
+	if p := m.deviceAtom.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // Close releases all ONNX Runtime sessions, cached tensors, and environment.

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -409,4 +410,66 @@ func TestDetectE2E(t *testing.T) {
 		t.Fatalf("Detect 6 prompts: %v", err)
 	}
 	t.Logf("Detect (%s, 6 default prompts) -> %d detections in %s", model.Device(), len(dets6), time.Since(tSix).Round(time.Millisecond))
+}
+
+func TestModelDeviceNonBlockingWhileDetectMutexHeld(t *testing.T) {
+	m := &Model{}
+	if got := m.Device(); got != "" {
+		t.Fatalf("initial Device() = %q, want empty", got)
+	}
+	m.setDeviceLocked("DirectML")
+
+	// Hold m.mu just as Model.Detect does across ONNX Runtime inference.
+	m.mu.Lock()
+	done := make(chan string, 1)
+	go func() {
+		done <- m.Device()
+	}()
+	select {
+	case got := <-done:
+		if got != "DirectML" {
+			m.mu.Unlock()
+			t.Fatalf("Device() while m.mu held = %q, want DirectML", got)
+		}
+	case <-time.After(500 * time.Millisecond):
+		m.mu.Unlock()
+		t.Fatal("Model.Device() blocked while Model.mu was held by inference")
+	}
+
+	// Verify concurrent fallback device updates and lock-free reads are race-free.
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					d := m.Device()
+					if d != "DirectML" && d != "CPU" {
+						t.Errorf("unexpected Device() value %q", d)
+						return
+					}
+				}
+			}
+		}()
+	}
+	for i := 0; i < 200; i++ {
+		if i%2 == 0 {
+			m.setDeviceLocked("CPU")
+		} else {
+			m.setDeviceLocked("DirectML")
+		}
+	}
+	m.setDeviceLocked("CPU")
+	close(stop)
+	wg.Wait()
+	m.mu.Unlock()
+
+	if got := m.Device(); got != "CPU" {
+		t.Fatalf("final Device() = %q, want CPU", got)
+	}
 }

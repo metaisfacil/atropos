@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"strings"
+	"sync/atomic"
 
 	"gioui.org/font"
 	"gioui.org/io/pointer"
@@ -46,6 +47,8 @@ type optionsModalState struct {
 	btnOpenSAM3Dir     widget.Clickable
 	btnDeleteSAM3      widget.Clickable
 	sam3Notice         string
+	sam3PendingCancel  *atomic.Bool
+	sam3StatusSeq      uint64
 
 	// Workflow
 	chkTouchupSticky      widget.Clickable
@@ -408,8 +411,7 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 			e.openSAM3ModelsFolder()
 		}
 		if !e.sam3StatusLoaded && e.app != nil {
-			e.sam3Status = e.app.SAM3Status()
-			e.sam3StatusLoaded = true
+			e.refreshSAM3Status()
 		}
 		sam3PrecEnabled := !e.sam3Detecting && !e.sam3Cropping
 		sam3HasCached := e.sam3Status.CachedBytes > 0 || e.sam3Status.Ready || e.sam3Status.OrientReady || e.sam3Status.Loaded

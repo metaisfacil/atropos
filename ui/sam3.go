@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/f32"
@@ -32,6 +33,60 @@ const (
 // openSAM3FolderFunc opens the SAM3 model storage directory in the OS file
 // browser; replaced in unit tests.
 var openSAM3FolderFunc = openSystemFolder
+
+// sam3SeqBackend is optionally implemented by Backend (specifically *app.App)
+// so queued SAM3 jobs can atomically abort if CancelSAM3 ran before they began
+// executing on backendWorker (including cancellations from beginTransition).
+type sam3SeqBackend interface {
+	SAM3CancelSeq() uint64
+	SAM3DetectSeq(req SAM3DetectRequest, cancelSeq uint64) (*SAM3DetectResult, error)
+	SAM3CropSeq(req SAM3CropRequest, cancelSeq uint64) (*ProcessResult, error)
+}
+
+func (e *EditorUI) setSAM3Status(st SAM3Status) {
+	e.optionsState.sam3StatusSeq++
+	e.sam3Status = st
+	e.sam3StatusLoaded = true
+}
+
+// refreshSAM3Status loads SAM3Status off the UI thread so opening Options or
+// laying out the SAM3 panel never blocks the Gio event loop.
+func (e *EditorUI) refreshSAM3Status() {
+	if e.app == nil || e.sam3StatusLoaded {
+		return
+	}
+	e.sam3StatusLoaded = true
+	if e.syncJobs {
+		e.setSAM3Status(e.app.SAM3Status())
+		return
+	}
+	e.optionsState.sam3StatusSeq++
+	reqSeq := e.optionsState.sam3StatusSeq
+	app := e.app
+	go func() {
+		st := app.SAM3Status()
+		e.postUI(func() {
+			if e.optionsState.sam3StatusSeq != reqSeq {
+				return
+			}
+			e.sam3Status = st
+		})
+	}()
+}
+
+func (e *EditorUI) cancelPendingSAM3Op() {
+	if e.optionsState.sam3PendingCancel != nil {
+		e.optionsState.sam3PendingCancel.Store(true)
+		e.optionsState.sam3PendingCancel = nil
+	}
+}
+
+func (e *EditorUI) beginPendingSAM3Op() *atomic.Bool {
+	e.cancelPendingSAM3Op()
+	tok := &atomic.Bool{}
+	e.optionsState.sam3PendingCancel = tok
+	return tok
+}
 
 func sam3PrecisionLabel(prec string) string {
 	p := strings.ToLower(strings.TrimSpace(prec))
@@ -199,6 +254,7 @@ func (e *EditorUI) SetSAM3Precision(prec string) {
 	next := e.settings
 	next.SAM3Precision = prec
 	e.settings = next
+	e.cancelPendingSAM3Op()
 	e.sam3Entry = nil
 	e.sam3Objects = nil
 	e.sam3Thumbs = nil
@@ -215,8 +271,7 @@ func (e *EditorUI) SetSAM3Precision(prec string) {
 		err := e.app.SaveAllSettings(cfg)
 		st := e.app.SAM3Status()
 		e.postUI(func() {
-			e.sam3Status = st
-			e.sam3StatusLoaded = true
+			e.setSAM3Status(st)
 			if err != nil {
 				e.showError(err)
 			}
@@ -228,18 +283,22 @@ func (e *EditorUI) SetSAM3Precision(prec string) {
 // in the OS file browser.
 func (e *EditorUI) openSAM3ModelsFolder() {
 	dir := strings.TrimSpace(e.sam3Status.Dir)
-	if dir == "" && e.app != nil {
-		st := e.app.SAM3Status()
-		e.sam3Status = st
-		e.sam3StatusLoaded = true
-		dir = strings.TrimSpace(st.Dir)
-	}
-	if dir == "" {
+	if dir == "" && e.app == nil {
 		e.showError(errors.New("SAM3 model cache directory is unavailable"))
 		return
 	}
 	openFn := openSAM3FolderFunc
+	app := e.app
 	e.runBackend(func() {
+		if dir == "" && app != nil {
+			st := app.SAM3Status()
+			dir = strings.TrimSpace(st.Dir)
+			e.postUI(func() { e.setSAM3Status(st) })
+		}
+		if dir == "" {
+			e.postUI(func() { e.showError(errors.New("SAM3 model cache directory is unavailable")) })
+			return
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			e.postUI(func() { e.showError(fmt.Errorf("creating SAM3 models folder: %w", err)) })
 			return
@@ -261,8 +320,7 @@ func (e *EditorUI) handleDeleteSAM3Models() {
 		e.overlays.activeMenu = nil
 	}
 	status := e.app.SAM3Status()
-	e.sam3Status = status
-	e.sam3StatusLoaded = true
+	e.setSAM3Status(status)
 
 	sizeNote := ""
 	if s := formatSAM3BytesNoBreak(status.CachedBytes); s != "" {
@@ -298,6 +356,7 @@ func (e *EditorUI) deleteSAM3Models() {
 		return
 	}
 	e.sam3Gen++
+	e.cancelPendingSAM3Op()
 	e.app.CancelSAM3()
 	e.sam3Entry = nil
 	e.sam3Objects = nil
@@ -311,8 +370,7 @@ func (e *EditorUI) deleteSAM3Models() {
 		res, err := e.app.DeleteSAM3Models()
 		st := e.app.SAM3Status()
 		e.postUI(func() {
-			e.sam3Status = st
-			e.sam3StatusLoaded = true
+			e.setSAM3Status(st)
 			if err != nil {
 				e.showError(fmt.Errorf("deleting SAM3 models: %w", err))
 				return
@@ -330,8 +388,7 @@ func (e *EditorUI) handleSAM3Detect() {
 		return
 	}
 	status := e.app.SAM3Status()
-	e.sam3Status = status
-	e.sam3StatusLoaded = true
+	e.setSAM3Status(status)
 	needCore := !status.Ready
 	needOrient := e.sam3AutoRotate && !status.OrientReady
 	if needCore || needOrient {
@@ -424,8 +481,29 @@ func (e *EditorUI) startSAM3Detect(allowDownload bool) {
 	e.showStatus("Running SAM3 detection…")
 	e.invalidate()
 
+	opCancelled := e.beginPendingSAM3Op()
+	seqApp, hasSeq := e.app.(sam3SeqBackend)
+	var cancelSeq uint64
+	if hasSeq {
+		cancelSeq = seqApp.SAM3CancelSeq()
+	}
+
 	e.runBackend(func() {
-		res, err := e.app.SAM3Detect(req)
+		if opCancelled.Load() {
+			return
+		}
+		var (
+			res *SAM3DetectResult
+			err error
+		)
+		if hasSeq {
+			res, err = seqApp.SAM3DetectSeq(req, cancelSeq)
+		} else {
+			res, err = e.app.SAM3Detect(req)
+		}
+		if opCancelled.Load() {
+			return
+		}
 		st := e.app.SAM3Status()
 		e.postUI(func() {
 			if e.transitionGen != transGen || e.sam3Gen != sGen {
@@ -433,7 +511,7 @@ func (e *EditorUI) startSAM3Detect(allowDownload bool) {
 			}
 			e.sam3Detecting = false
 			e.sam3Progress = SAM3Progress{}
-			e.sam3Status = st
+			e.setSAM3Status(st)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					e.showStatus("SAM3 detection cancelled")
@@ -489,6 +567,7 @@ func (e *EditorUI) cancelSAM3() {
 	}
 	wasCropping := e.sam3Cropping
 	e.sam3Gen++
+	e.cancelPendingSAM3Op()
 	e.sam3Detecting = false
 	e.sam3Cropping = false
 	e.sam3Progress = SAM3Progress{}
@@ -516,8 +595,7 @@ func (e *EditorUI) handleSAM3Crop(index int) {
 	}
 	if e.sam3AutoRotate {
 		status := e.app.SAM3Status()
-		e.sam3Status = status
-		e.sam3StatusLoaded = true
+		e.setSAM3Status(status)
 		if !status.OrientReady {
 			sizeNote := formatSAM3BytesNoBreak(status.OrientMissingBytes)
 			if sizeNote == "" {
@@ -575,14 +653,36 @@ func (e *EditorUI) startSAM3Crop(index int, allowDownload bool) {
 	}
 	e.invalidate()
 
+	opCancelled := e.beginPendingSAM3Op()
+	seqApp, hasSeq := e.app.(sam3SeqBackend)
+	var cancelSeq uint64
+	if hasSeq {
+		cancelSeq = seqApp.SAM3CancelSeq()
+	}
+
 	e.runBackend(func() {
-		res, err := e.app.SAM3Crop(SAM3CropRequest{
+		if opCancelled.Load() {
+			return
+		}
+		req := SAM3CropRequest{
 			Index:            index,
 			Margin:           margin,
 			NonRectMarginPct: nonRectMargin,
 			AutoRotate:       autoRotate,
 			AllowDownload:    allowDownload,
-		})
+		}
+		var (
+			res *ProcessResult
+			err error
+		)
+		if hasSeq {
+			res, err = seqApp.SAM3CropSeq(req, cancelSeq)
+		} else {
+			res, err = e.app.SAM3Crop(req)
+		}
+		if opCancelled.Load() {
+			return
+		}
 		st := e.app.SAM3Status()
 		e.postUI(func() {
 			if e.transitionGen != gen || e.sam3Gen != sGen {
@@ -592,7 +692,7 @@ func (e *EditorUI) startSAM3Crop(index int, allowDownload bool) {
 			e.loadingMessage = ""
 			e.sam3Cropping = false
 			e.sam3Progress = SAM3Progress{}
-			e.sam3Status = st
+			e.setSAM3Status(st)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					e.showStatus("SAM3 auto-rotation cancelled")
@@ -644,8 +744,7 @@ func (e *EditorUI) layoutSAM3Panel(gtx layout.Context) layout.Dimensions {
 		gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(100 * time.Millisecond)})
 	}
 	if !e.sam3StatusLoaded && e.app != nil {
-		e.sam3Status = e.app.SAM3Status()
-		e.sam3StatusLoaded = true
+		e.refreshSAM3Status()
 	}
 
 	if sam3Active && e.btnSAM3Cancel.Clicked(gtx) {

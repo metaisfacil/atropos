@@ -7,7 +7,9 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"atropos/internal/raster"
 	"atropos/internal/sam3"
@@ -602,4 +604,494 @@ func TestEditorUISAM3Integration(t *testing.T) {
 		t.Fatalf("expected cached objects restored after ResetAction: %+v", st)
 	}
 	_ = ui.Config{}
+}
+
+func TestSAM3EngineLazyInitAndSaveAllSettingsNoRaceOrLostPrecision(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+
+	t.Run("concurrent-status-and-save-settings", func(t *testing.T) {
+		a := NewApp()
+		if a.sam3.engine != nil {
+			t.Fatal("expected lazy nil sam3.engine on NewApp")
+		}
+
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						st := a.SAM3Status()
+						if st.Precision == "" {
+							t.Errorf("SAM3Status returned empty precision")
+							return
+						}
+					}
+				}
+			}()
+		}
+
+		base := a.GetAllSettings()
+		precs := []string{"q4f16", "fp16", "fp32", "q8", "fp16"}
+		for i := 0; i < 15; i++ {
+			s := base
+			s.SAM3Precision = precs[i%len(precs)]
+			if err := a.SaveAllSettings(s); err != nil {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("SaveAllSettings(%s): %v", s.SAM3Precision, err)
+			}
+		}
+		final := base
+		final.SAM3Precision = "fp16"
+		if err := a.SaveAllSettings(final); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("SaveAllSettings(final): %v", err)
+		}
+
+		close(stop)
+		wg.Wait()
+
+		if got := a.SAM3Status().Precision; got != "fp16" {
+			t.Fatalf("final SAM3Status().Precision = %q, want fp16 (SetPrecision lost across lazy init)", got)
+		}
+	})
+
+	t.Run("lazy-init-races-with-get-all-settings", func(t *testing.T) {
+		// Persist fp16 settings first so a fresh App loads fp16 from disk.
+		seed := NewApp()
+		s := seed.GetAllSettings()
+		s.SAM3Precision = "fp16"
+		if err := seed.SaveAllSettings(s); err != nil {
+			t.Fatalf("seed SaveAllSettings: %v", err)
+		}
+
+		for iter := 0; iter < 10; iter++ {
+			a := NewApp()
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_ = a.SAM3Status()
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_ = a.GetAllSettings()
+			}()
+			close(start)
+			wg.Wait()
+
+			if got := a.SAM3Status().Precision; got != "fp16" {
+				t.Fatalf("iter %d: SAM3Status().Precision = %q, want fp16", iter, got)
+			}
+		}
+	})
+}
+
+func TestSAM3CropCancelDuringOutpaintDoesNotCommit(t *testing.T) {
+	const w, h = 240, 180
+	// Tilted rectangle near the top-left corner so expanding with Margin=40
+	// creates out-of-bounds pixels and exercises applyWarpFillContext.
+	tilted := segment.RotatedRect{Center: segment.Point{X: 70, Y: 60}, Width: 110, Height: 90, Angle: 18}
+
+	setupApp := func(t *testing.T, orientHook func(a *App) (sam3.OrientResult, error)) *App {
+		t.Helper()
+		var a *App
+		eng := &hookSAM3Engine{
+			ready:       true,
+			orientReady: true,
+			device:      "DirectML",
+			instances: []segment.Instance{
+				{Label: "photo", Score: 0.94, Grid: makeRectGrid(120, 90, w, h, tilted)},
+			},
+			onOrient: func(ctx context.Context, in sam3.OrientInput) (sam3.OrientResult, error) {
+				if orientHook != nil {
+					return orientHook(a)
+				}
+				return sam3.OrientResult{QuarterTurns: 1, Confidence: 0.99}, nil
+			},
+		}
+		a = newSAM3TestApp(w, h, eng)
+		a.warpFillMode = "outpaint"
+		if _, err := a.SAM3Detect(SAM3DetectRequest{Prompts: []string{"photo"}, Confidence: 0.5}); err != nil {
+			t.Fatalf("SAM3Detect: %v", err)
+		}
+		return a
+	}
+
+	for _, autoRotate := range []bool{false, true} {
+		name := "autoRotate=false"
+		if autoRotate {
+			name = "autoRotate=true"
+		}
+		t.Run("cancel-in-outpaint/"+name, func(t *testing.T) {
+			a := setupApp(t, nil)
+
+			origFill := patchMatchFill
+			t.Cleanup(func() { patchMatchFill = origFill })
+			entered := make(chan struct{}, 1)
+			patchMatchFill = func(ctx context.Context, src *image.NRGBA, mask *image.Alpha, _, _ int) (*image.NRGBA, error) {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := a.SAM3Crop(SAM3CropRequest{Index: 0, Margin: 40, AutoRotate: autoRotate})
+				errCh <- err
+			}()
+
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for SAM3Crop to enter patchMatchFill")
+			}
+
+			if !a.CancelSAM3() {
+				t.Fatal("expected CancelSAM3() to report active SAM3Crop cancelled")
+			}
+
+			select {
+			case err := <-errCh:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("SAM3Crop err = %v, want context.Canceled", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for cancelled SAM3Crop to return")
+			}
+
+			if a.warpedImage != nil {
+				t.Fatal("cancelled SAM3Crop must not commit warpedImage")
+			}
+			if len(a.undoStack) != 0 {
+				t.Fatalf("cancelled SAM3Crop must not push undo entry, got %d", len(a.undoStack))
+			}
+		})
+	}
+
+	t.Run("cancel-right-before-orient-returns-does-not-commit", func(t *testing.T) {
+		a := setupApp(t, func(a *App) (sam3.OrientResult, error) {
+			// Simulate CancelSAM3 landing while uninterruptible ORT inference is
+			// finishing and returning a non-error result.
+			a.CancelSAM3()
+			return sam3.OrientResult{QuarterTurns: 1, Confidence: 0.99}, nil
+		})
+		a.warpFillMode = "clamp"
+
+		_, err := a.SAM3Crop(SAM3CropRequest{Index: 0, Margin: 10, AutoRotate: true})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SAM3Crop err = %v, want context.Canceled", err)
+		}
+		if a.warpedImage != nil {
+			t.Fatal("cancelled SAM3Crop must not commit warpedImage after Orient")
+		}
+		if len(a.undoStack) != 0 {
+			t.Fatalf("cancelled SAM3Crop must not push undo entry, got %d", len(a.undoStack))
+		}
+	})
+
+	t.Run("solid-fill-respects-cancelled-context", func(t *testing.T) {
+		a := setupApp(t, nil)
+		a.warpFillMode = "solid"
+		img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+		oob := image.NewAlpha(image.Rect(0, 0, 64, 64))
+		oob.SetAlpha(0, 0, color.Alpha{A: 255})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		out, err := a.applyWarpFillContext(ctx, img, oob)
+		if !errors.Is(err, context.Canceled) || out != nil {
+			t.Fatalf("applyWarpFillContext(cancelled) = (%v, %v), want (nil, context.Canceled)", out, err)
+		}
+	})
+}
+
+// hookSAM3Engine is a thread-safe sam3Engine test double supporting blocking
+// Detect/Orient hooks and FIFO synchronization via SetPrecision.
+type hookSAM3Engine struct {
+	mu          sync.Mutex
+	ready       bool
+	orientReady bool
+	device      string
+	precision   string
+	instances   []segment.Instance
+
+	detectCalls int
+	orientCalls int
+
+	onDetect       func(ctx context.Context, call int) ([]segment.Instance, error)
+	onOrient       func(ctx context.Context, in sam3.OrientInput) (sam3.OrientResult, error)
+	onSetPrecision func(prec string)
+}
+
+func (h *hookSAM3Engine) Status() SAM3Status {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prec := h.precision
+	if prec == "" {
+		prec = defaultSAM3Precision
+	}
+	return SAM3Status{
+		Ready:       h.ready,
+		Loaded:      h.ready && h.detectCalls > 0,
+		Device:      h.device,
+		Precision:   prec,
+		Dir:         "/fake/sam3",
+		OrientReady: h.orientReady,
+	}
+}
+
+func (h *hookSAM3Engine) SetPrecision(prec string) {
+	h.mu.Lock()
+	h.precision = prec
+	cb := h.onSetPrecision
+	h.mu.Unlock()
+	if cb != nil {
+		cb(prec)
+	}
+}
+
+func (h *hookSAM3Engine) Ensure(ctx context.Context, _ func(string, int64, int64)) error {
+	h.mu.Lock()
+	h.ready = true
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *hookSAM3Engine) EnsureOrient(ctx context.Context, _ func(string, int64, int64)) error {
+	h.mu.Lock()
+	h.orientReady = true
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *hookSAM3Engine) Detect(ctx context.Context, _ *image.NRGBA, _ []string, _ float64, _ func(string, int64, int64)) ([]segment.Instance, error) {
+	h.mu.Lock()
+	h.detectCalls++
+	call := h.detectCalls
+	cb := h.onDetect
+	inst := h.instances
+	h.mu.Unlock()
+	if cb != nil {
+		return cb(ctx, call)
+	}
+	return inst, nil
+}
+
+func (h *hookSAM3Engine) Orient(ctx context.Context, in sam3.OrientInput, _ func(string, int64, int64)) (sam3.OrientResult, error) {
+	h.mu.Lock()
+	h.orientCalls++
+	cb := h.onOrient
+	h.mu.Unlock()
+	if cb != nil {
+		return cb(ctx, in)
+	}
+	return sam3.OrientResult{}, nil
+}
+
+func (h *hookSAM3Engine) DeleteAssets() (sam3.DeleteResult, error) {
+	h.mu.Lock()
+	h.ready = false
+	h.orientReady = false
+	h.mu.Unlock()
+	return sam3.DeleteResult{}, nil
+}
+
+func (h *hookSAM3Engine) counts() (detect, orient int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.detectCalls, h.orientCalls
+}
+
+func TestSAM3QueuedOpsCancelledBeforeStart(t *testing.T) {
+	const w, h = 400, 240
+	leftRect := segment.RotatedRect{Center: segment.Point{X: 100, Y: 120}, Width: 120, Height: 140, Angle: 8}
+	rightRect := segment.RotatedRect{Center: segment.Point{X: 300, Y: 120}, Width: 110, Height: 100, Angle: -6}
+	instances := []segment.Instance{
+		{Label: "photo", Score: 0.91, Grid: makeRectGrid(144, 144, w, h, leftRect)},
+		{Label: "card", Score: 0.86, Grid: makeRectGrid(144, 144, w, h, rightRect)},
+	}
+
+	waitBackendFence := func(t *testing.T, editor *ui.EditorUI, eng *hookSAM3Engine) {
+		t.Helper()
+		fence := make(chan struct{}, 1)
+		eng.mu.Lock()
+		eng.onSetPrecision = func(string) {
+			select {
+			case fence <- struct{}{}:
+			default:
+			}
+		}
+		eng.mu.Unlock()
+		// SetSAM3AutoDetect queues SaveAllSettings on backendWorker without
+		// touching sam3PendingCancel or CancelSAM3, acting as a pure FIFO fence.
+		editor.SetSAM3AutoDetect(false)
+		select {
+		case <-fence:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for backendWorker FIFO fence")
+		}
+		eng.mu.Lock()
+		eng.onSetPrecision = nil
+		eng.mu.Unlock()
+	}
+
+	t.Run("queued-detect-cancelled-by-beginTransition-never-runs", func(t *testing.T) {
+		a, editor := newTestEditorWithBackend(t)
+		scan := writeUIIntegrationScanPNG(t, "sam3-q-det.png", w, h)
+
+		op1Entered := make(chan struct{}, 1)
+		releaseOp1 := make(chan struct{})
+		eng := &hookSAM3Engine{
+			ready:       true,
+			orientReady: true,
+			device:      "DirectML",
+			instances:   instances,
+			onDetect: func(ctx context.Context, call int) ([]segment.Instance, error) {
+				if call == 1 {
+					select {
+					case op1Entered <- struct{}{}:
+					default:
+					}
+					// Simulate uninterruptible ONNX CreateSession / Session.Run unwinding.
+					<-releaseOp1
+					return nil, ctx.Err()
+				}
+				return instances, nil
+			},
+		}
+		a.sam3.mu.Lock()
+		a.sam3.engine = eng
+		a.sam3.mu.Unlock()
+
+		editor.SwitchMode("sam3")
+		editor.LoadFile(scan)
+
+		editor.SetSyncJobs(false)
+		// Start Detect #1 and wait until it is blocked on backendWorker.
+		editor.SAM3Detect()
+		select {
+		case <-op1Entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for Detect #1 to start")
+		}
+
+		// Cancel #1 via mode switch (beginTransition), switch back to SAM3,
+		// queue Detect #2 behind unwinding #1, then cancel #2 via mode switch
+		// (beginTransition) BEFORE #1 finishes unwinding.
+		editor.SwitchMode("normal")
+		editor.SwitchMode("sam3")
+		editor.SAM3Detect()
+		editor.SwitchMode("normal")
+
+		close(releaseOp1)
+		waitBackendFence(t, editor, eng)
+
+		if detCalls, _ := eng.counts(); detCalls != 1 {
+			t.Fatalf("detectCalls = %d, want 1 (cancelled queued Detect #2 must not run)", detCalls)
+		}
+	})
+
+	t.Run("queued-crop-cancelled-by-beginTransition-never-commits", func(t *testing.T) {
+		a, editor := newTestEditorWithBackend(t)
+		scan := writeUIIntegrationScanPNG(t, "sam3-q-crop.png", w, h)
+
+		op1Entered := make(chan struct{}, 1)
+		releaseOp1 := make(chan struct{})
+		eng := &hookSAM3Engine{
+			ready:       true,
+			orientReady: true,
+			device:      "DirectML",
+			instances:   instances,
+			onOrient: func(ctx context.Context, _ sam3.OrientInput) (sam3.OrientResult, error) {
+				select {
+				case op1Entered <- struct{}{}:
+				default:
+				}
+				<-releaseOp1
+				return sam3.OrientResult{QuarterTurns: 1, Confidence: 0.99}, nil
+			},
+		}
+		a.sam3.mu.Lock()
+		a.sam3.engine = eng
+		a.sam3.mu.Unlock()
+
+		editor.SwitchMode("sam3")
+		editor.LoadFile(scan)
+		editor.SetSAM3AutoRotate(true)
+		editor.SAM3Detect()
+
+		editor.SetSyncJobs(false)
+		// Start Crop #1 -> blocks in Orient on backendWorker.
+		editor.SAM3PickObject(0)
+		select {
+		case <-op1Entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for Crop #1 Orient to start")
+		}
+
+		// Cancel Crop #1 via beginTransition, switch back to SAM3 (restores
+		// cached objects), queue Crop #2 behind unwinding Crop #1, then cancel
+		// Crop #2 via beginTransition BEFORE Crop #1 unwinds.
+		editor.SwitchMode("normal")
+		editor.SwitchMode("sam3")
+		editor.SAM3PickObject(1)
+		editor.SwitchMode("normal")
+
+		close(releaseOp1)
+		waitBackendFence(t, editor, eng)
+
+		if _, oriCalls := eng.counts(); oriCalls != 1 {
+			t.Fatalf("orientCalls = %d, want 1 (cancelled queued Crop #2 must not run)", oriCalls)
+		}
+		if a.warpedImage != nil {
+			t.Fatal("cancelled Crop #1 / queued Crop #2 must not leave warpedImage set")
+		}
+		if len(a.undoStack) != 0 {
+			t.Fatalf("cancelled crops must not push undo entries, got %d", len(a.undoStack))
+		}
+	})
+
+	t.Run("mode-switch-reset-does-not-falsely-cancel-queued-detect", func(t *testing.T) {
+		a, editor := newTestEditorWithBackend(t)
+		scan := writeUIIntegrationScanPNG(t, "sam3-q-valid.png", w, h)
+
+		eng := &hookSAM3Engine{
+			ready:       true,
+			orientReady: true,
+			device:      "DirectML",
+			instances:   instances,
+		}
+		a.sam3.mu.Lock()
+		a.sam3.engine = eng
+		a.sam3.mu.Unlock()
+
+		editor.SwitchMode("normal")
+		editor.LoadFile(scan)
+
+		editor.SetSyncJobs(false)
+		// SwitchMode("sam3") queues ResetNormal (which calls a.CancelSAM3() on
+		// backendWorker); immediately queueing SAM3Detect behind it must NOT
+		// be falsely cancelled.
+		editor.SwitchMode("sam3")
+		editor.SAM3Detect()
+		waitBackendFence(t, editor, eng)
+
+		if detCalls, _ := eng.counts(); detCalls != 1 {
+			t.Fatalf("detectCalls = %d, want 1 (ResetNormal must not falsely cancel queued Detect)", detCalls)
+		}
+	})
 }
