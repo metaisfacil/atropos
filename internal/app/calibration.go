@@ -54,18 +54,19 @@ func (a *App) CalibrationOpenFilesDialog() ([]string, error) {
 // CalibrationLoadImage decodes one scan into a dedicated one-entry preview
 // store. The active document, undo history, and crop state are untouched.
 func (a *App) CalibrationLoadImage(req CalibrationLoadRequest) (*CalibrationImageInfo, error) {
+	a.calibrationMu.Lock()
+	defer a.calibrationMu.Unlock()
+	a.calibrationPreviewAssets.Reset()
+
 	if strings.TrimSpace(req.FilePath) == "" {
 		return nil, fmt.Errorf("image path is empty")
 	}
-	a.calibrationMu.Lock()
-	defer a.calibrationMu.Unlock()
 
 	src, err := a.decodeImageFile(req.FilePath)
 	if err != nil {
 		return nil, fmt.Errorf("load calibration image %q: %w", filepath.Base(req.FilePath), err)
 	}
 	img := raster.ToNRGBA(src)
-	a.calibrationPreviewAssets.Reset()
 	previewURL, err := a.calibrationPreviewAssets.Register(img)
 	if err != nil {
 		return nil, fmt.Errorf("register calibration preview: %w", err)

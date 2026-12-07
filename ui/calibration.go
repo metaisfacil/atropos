@@ -73,6 +73,26 @@ func (c *calibrationModalState) isBusy() bool {
 	return c.busy || c.openingDialog
 }
 
+func (c *calibrationModalState) hasLoadedActiveItem() bool {
+	return c.activeIdx >= 0 && c.activeIdx < len(c.queue) &&
+		c.previewURL != "" && c.dims.X > 0 && c.dims.Y > 0
+}
+
+func (c *calibrationModalState) clearActiveScan() {
+	c.previewURL = ""
+	c.dims = image.Point{}
+	c.corners = nil
+	c.dirty = false
+	c.panDrag = nil
+	if c.viewport != nil {
+		c.viewport.ResetCache()
+		c.viewport.Zoom = 1
+		c.viewport.FitWidth = 0
+		c.viewport.ScrollX = 0
+		c.viewport.ScrollY = 0
+	}
+}
+
 func (c *calibrationModalState) open(e *EditorUI) {
 	c.ensureInit()
 	c.owner = e
@@ -85,6 +105,9 @@ func (c *calibrationModalState) open(e *EditorUI) {
 }
 
 func (c *calibrationModalState) undoCorner() {
+	if c.isBusy() || !c.hasLoadedActiveItem() {
+		return
+	}
 	if len(c.corners) > 0 {
 		c.corners = c.corners[:len(c.corners)-1]
 		c.dirty = true
@@ -93,7 +116,7 @@ func (c *calibrationModalState) undoCorner() {
 
 func (c *calibrationModalState) saveAndNext() {
 	e := c.owner
-	if e == nil || c.activeIdx < 0 || c.activeIdx >= len(c.queue) || len(c.corners) != 4 {
+	if e == nil || c.isBusy() || !c.hasLoadedActiveItem() || len(c.corners) != 4 {
 		return
 	}
 	c.queue[c.activeIdx].status = "done"
@@ -148,8 +171,7 @@ func (c *calibrationModalState) closeNow(e *EditorUI) {
 	c.busy = false
 	c.openingDialog = false
 	e.calibrationOpen = false
-	c.previewURL = ""
-	c.viewport.ResetCache()
+	c.clearActiveScan()
 	if e.app != nil {
 		e.runBackend(func() {
 			e.app.CalibrationClearPreview()
@@ -161,11 +183,12 @@ func (c *calibrationModalState) loadItem(e *EditorUI, idx int) {
 	if e.app == nil || idx < 0 || idx >= len(c.queue) {
 		return
 	}
+	c.ensureInit()
 	c.loadGen++
 	gen := c.loadGen
 	c.activeIdx = idx
+	c.clearActiveScan()
 	c.busy = true
-	c.dirty = false
 	item := c.queue[idx]
 	c.statusMsg = fmt.Sprintf("Loading %s…", filepath.Base(item.path))
 	e.runBackend(func() {
@@ -176,23 +199,27 @@ func (c *calibrationModalState) loadItem(e *EditorUI, idx int) {
 			}
 			c.busy = false
 			if err != nil {
+				c.clearActiveScan()
 				e.showError(err)
 				c.statusMsg = err.Error()
 				return
 			}
-			if info != nil {
-				c.viewport.ResetCache()
-				c.viewport.Zoom = 1
-				c.viewport.FitWidth = 0
-				c.viewport.ScrollX = 0
-				c.viewport.ScrollY = 0
-				c.previewURL = info.Preview
-				c.dims = image.Pt(info.Width, info.Height)
-				c.queue[idx].width = info.Width
-				c.queue[idx].height = info.Height
-				c.corners = append([]CalibrationPoint(nil), c.queue[idx].corners...)
-				c.statusMsg = filepath.Base(info.ImagePath)
+			if info == nil || info.Preview == "" || info.Width <= 0 || info.Height <= 0 || idx >= len(c.queue) {
+				c.clearActiveScan()
+				c.statusMsg = fmt.Sprintf("Failed to load %s", filepath.Base(item.path))
+				return
 			}
+			c.viewport.ResetCache()
+			c.viewport.Zoom = 1
+			c.viewport.FitWidth = 0
+			c.viewport.ScrollX = 0
+			c.viewport.ScrollY = 0
+			c.previewURL = info.Preview
+			c.dims = image.Pt(info.Width, info.Height)
+			c.queue[idx].width = info.Width
+			c.queue[idx].height = info.Height
+			c.corners = append([]CalibrationPoint(nil), c.queue[idx].corners...)
+			c.statusMsg = filepath.Base(info.ImagePath)
 		})
 	})
 }
@@ -285,7 +312,10 @@ func (c *calibrationModalState) setImagePixelZoom(scale float64) {
 }
 
 func (c *calibrationModalState) handlePointer(gtx layout.Context, info viewportLayoutInfo, pe pointer.Event) {
-	if c.dims.X <= 0 || c.dims.Y <= 0 {
+	if !c.hasLoadedActiveItem() {
+		if pe.Kind == pointer.Release || pe.Kind == pointer.Cancel {
+			c.panDrag = nil
+		}
 		return
 	}
 	if c.viewport.hScrollDrag != nil || c.viewport.vScrollDrag != nil {
@@ -308,7 +338,7 @@ func (c *calibrationModalState) handlePointer(gtx layout.Context, info viewportL
 			}
 			return
 		}
-		if pe.Buttons.Contain(pointer.ButtonPrimary) && inside && len(c.corners) < 4 {
+		if !c.isBusy() && pe.Buttons.Contain(pointer.ButtonPrimary) && inside && len(c.corners) < 4 {
 			pt := displayToImage(dispX, dispY, c.dims, info.StageWidth, info.StageHeight)
 			pt.X = clamp(pt.X, 0, c.dims.X-1)
 			pt.Y = clamp(pt.Y, 0, c.dims.Y-1)
@@ -331,43 +361,42 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 	c.ensureInit()
 	c.owner = e
 
-	modalBusy := c.isBusy()
 	if c.btnClose.Clicked(gtx) {
 		c.requestClose()
 		return
 	}
-	if c.btnAddScans.Clicked(gtx) && !modalBusy {
+	if c.btnAddScans.Clicked(gtx) && !c.isBusy() {
 		c.handleAddScans(e)
 	}
-	if c.btnZoomFit.Clicked(gtx) {
+	if c.btnZoomFit.Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() {
 		c.viewport.SetZoomKeepCenter(1)
 	}
-	if c.btnZoom25.Clicked(gtx) {
+	if c.btnZoom25.Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() {
 		c.setImagePixelZoom(0.25)
 	}
-	if c.btnZoom50.Clicked(gtx) {
+	if c.btnZoom50.Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() {
 		c.setImagePixelZoom(0.50)
 	}
-	if c.btnZoom100.Clicked(gtx) {
+	if c.btnZoom100.Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() {
 		c.setImagePixelZoom(1.0)
 	}
-	if c.btnZoom200.Clicked(gtx) {
+	if c.btnZoom200.Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() {
 		c.setImagePixelZoom(2.0)
 	}
-	if c.btnUndoPoint.Clicked(gtx) && !modalBusy {
+	if c.btnUndoPoint.Clicked(gtx) && !c.isBusy() {
 		c.undoCorner()
 	}
-	if c.btnClearPts.Clicked(gtx) && !modalBusy {
+	if c.btnClearPts.Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() {
 		c.corners = nil
-		c.dirty = len(c.queue) > 0 && c.activeIdx >= 0 && c.activeIdx < len(c.queue) && c.queue[c.activeIdx].status == "done"
+		c.dirty = c.queue[c.activeIdx].status == "done"
 	}
-	if c.btnSkip.Clicked(gtx) && !modalBusy && c.activeIdx >= 0 && c.activeIdx < len(c.queue) {
+	if c.btnSkip.Clicked(gtx) && !c.isBusy() && c.activeIdx >= 0 && c.activeIdx < len(c.queue) {
 		c.queue[c.activeIdx].status = "skipped"
 		c.corners = nil
 		c.dirty = false
 		c.advanceNextUnannotated(e)
 	}
-	if c.btnSaveNext.Clicked(gtx) && !modalBusy && len(c.corners) == 4 {
+	if c.btnSaveNext.Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() && len(c.corners) == 4 {
 		c.saveAndNext()
 	}
 
@@ -377,12 +406,12 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 			doneCount++
 		}
 	}
-	if c.btnExportJSON.Clicked(gtx) && !modalBusy && doneCount > 0 {
+	if c.btnExportJSON.Clicked(gtx) && !c.isBusy() && doneCount > 0 {
 		c.handleExportJSON(e)
 	}
 
 	for i := range c.corners {
-		if i < 4 && !modalBusy && c.chipBtns[i].Clicked(gtx) {
+		if i < 4 && c.chipBtns[i].Clicked(gtx) && !c.isBusy() && c.hasLoadedActiveItem() {
 			c.corners = c.corners[:i]
 			c.dirty = true
 			break
@@ -393,7 +422,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 		c.itemBtns = make([]widget.Clickable, len(c.queue))
 	}
 	for i := range c.queue {
-		if c.itemBtns[i].Clicked(gtx) && i != c.activeIdx && !modalBusy {
+		if c.itemBtns[i].Clicked(gtx) && !c.isBusy() && (i != c.activeIdx || !c.hasLoadedActiveItem()) {
 			c.loadItem(e, i)
 			break
 		}
@@ -470,6 +499,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 										}
 										st := defaultButtonStyle(btnCalibrationFile, fmt.Sprintf("%s  %s", mark, filepath.Base(it.path)))
 										st.Active = i == c.activeIdx
+										st.Enabled = !c.isBusy()
 										return layout.Inset{Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 											return layoutButton(gtx, e.th, &c.itemBtns[i], st)
 										})
@@ -489,17 +519,21 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 									zbtn := func(gtx layout.Context, clk *widget.Clickable, label string) layout.Dimensions {
 										st := defaultButtonStyle(btnSecondary, label)
 										st.FontSize = unit.Sp(11.5)
-										st.Enabled = c.previewURL != ""
+										st.Enabled = c.hasLoadedActiveItem() && !c.isBusy()
 										st.Pad = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
 										return layoutButton(gtx, e.th, clk, st)
 									}
 									prompt := "Add scans to begin annotating"
-									if c.previewURL != "" {
+									if c.hasLoadedActiveItem() {
 										if len(c.corners) < 4 {
 											prompt = fmt.Sprintf("Click %s (%d/4)", calibCornerNames[len(c.corners)], len(c.corners)+1)
 										} else {
 											prompt = "All 4 corners marked — Save & next (Enter)"
 										}
+									} else if c.busy {
+										prompt = "Loading scan…"
+									} else if len(c.queue) > 0 {
+										prompt = "Select or skip scan to continue"
 									}
 									return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(6)}.Layout(gtx,
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions { return zbtn(gtx, &c.btnZoomFit, "Fit") }),
@@ -524,7 +558,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 								cur := pointer.CursorDefault
 								if c.panDrag != nil {
 									cur = pointer.CursorGrabbing
-								} else if c.previewURL != "" && len(c.corners) < 4 {
+								} else if c.hasLoadedActiveItem() && !c.isBusy() && len(c.corners) < 4 {
 									cur = pointer.CursorCrosshair
 								}
 								return c.viewport.Layout(
@@ -570,7 +604,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 										}
 										chips = append(chips, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnSecondary, textStr)
-											st.Enabled = placed
+											st.Enabled = placed && c.hasLoadedActiveItem() && !c.isBusy()
 											st.FontSize = unit.Sp(11)
 											st.Pad = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
 											return layoutButton(gtx, e.th, &c.chipBtns[i], st)
@@ -580,12 +614,12 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 									chips = append(chips,
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnSecondary, "Undo point")
-											st.Enabled = len(c.corners) > 0 && !c.isBusy()
+											st.Enabled = len(c.corners) > 0 && c.hasLoadedActiveItem() && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnUndoPoint, st)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnSecondary, "Clear points")
-											st.Enabled = len(c.corners) > 0 && !c.isBusy()
+											st.Enabled = len(c.corners) > 0 && c.hasLoadedActiveItem() && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnClearPts, st)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -595,7 +629,7 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											st := defaultButtonStyle(btnPrimary, "Save & next")
-											st.Enabled = len(c.corners) == 4 && !c.isBusy()
+											st.Enabled = len(c.corners) == 4 && c.hasLoadedActiveItem() && !c.isBusy()
 											return layoutButton(gtx, e.th, &c.btnSaveNext, st)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {

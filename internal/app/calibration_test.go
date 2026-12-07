@@ -2,6 +2,9 @@ package app
 
 import (
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,5 +105,55 @@ func TestCalibrationPreviewStoreIsIndependent(t *testing.T) {
 	app := NewApp()
 	if app.previewAssets == app.calibrationPreviewAssets {
 		t.Fatal("calibration and document previews must use separate stores")
+	}
+}
+
+func TestCalibrationLoadImageFailureClearsPreviousPreview(t *testing.T) {
+	app := NewApp()
+	dir := t.TempDir()
+
+	validPath := filepath.Join(dir, "scan1.png")
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 24))
+	img.SetNRGBA(0, 0, color.NRGBA{R: 120, G: 130, B: 140, A: 255})
+	f, err := os.Create(validPath)
+	if err != nil {
+		t.Fatalf("create valid png: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatalf("encode valid png: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close valid png: %v", err)
+	}
+
+	info, err := app.CalibrationLoadImage(CalibrationLoadRequest{FilePath: validPath})
+	if err != nil {
+		t.Fatalf("CalibrationLoadImage(valid) failed: %v", err)
+	}
+	if _, ok := app.ResolveCalibrationImage(info.Preview); !ok {
+		t.Fatalf("expected valid calibration preview %q to resolve", info.Preview)
+	}
+
+	// Decoding a missing/corrupt scan must invalidate the previous preview so a
+	// failed load can never leave the prior scan resolvable under a new entry.
+	missingPath := filepath.Join(dir, "missing.png")
+	if _, err := app.CalibrationLoadImage(CalibrationLoadRequest{FilePath: missingPath}); err == nil {
+		t.Fatal("expected error loading missing calibration image")
+	}
+	if _, ok := app.ResolveCalibrationImage(info.Preview); ok {
+		t.Fatalf("stale calibration preview %q still resolved after failed load", info.Preview)
+	}
+
+	// Reload valid scan and verify empty path also clears the store.
+	info2, err := app.CalibrationLoadImage(CalibrationLoadRequest{FilePath: validPath})
+	if err != nil {
+		t.Fatalf("CalibrationLoadImage(valid reload) failed: %v", err)
+	}
+	if _, err := app.CalibrationLoadImage(CalibrationLoadRequest{FilePath: "   "}); err == nil {
+		t.Fatal("expected error for empty calibration image path")
+	}
+	if _, ok := app.ResolveCalibrationImage(info2.Preview); ok {
+		t.Fatalf("stale calibration preview %q still resolved after empty-path load error", info2.Preview)
 	}
 }
