@@ -108,3 +108,66 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) { _ = ke }
 		}
 	}
 }
+
+func TestArchlintClosesFalseNegativeGaps(t *testing.T) {
+	tmp := t.TempDir()
+	writeFixture(t, tmp, "internal/app/gaps.go", `package app
+import "image/draw"
+type img struct{ Pix []byte }
+type App struct {
+	originalImage *img
+	warpedImage, levelsBaseImage, descreenBaseImage, descreenResultImage, undoStack, redoStack *int
+}
+func (a *App) BadCopy() { copy(a.originalImage.Pix, []byte{1}) }
+func (a *App) BadDraw() { draw.Draw(a.originalImage, nil, nil, nil, 0) }
+func (a *App) SetLevels() { a.levelsHelper() }
+func (a *App) levelsHelper() { a.saveUndo() }
+func (a *App) SkipCrop() {
+	a.redoStack = nil
+	a.cancelTouchup()
+	a.CancelCornerDetect()
+	a.CancelSAM3()
+	a.descreenBaseImage = nil
+	a.descreenResultImage = nil
+}
+`)
+	writeFixture(t, tmp, "ui/gaps.go", `package ui
+import "gioui.org/io/key"
+type EditorUI struct{}
+func (e *EditorUI) hasOpenModal() bool { return false }
+func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
+	if ke.State == key.Press && !e.hasOpenModal() {
+		return
+	}
+}
+`)
+
+	vsOrig, err := CheckOriginalImageImmutable(tmp)
+	if err != nil || len(vsOrig) != 2 {
+		t.Fatalf("CheckOriginalImageImmutable: want 2 violations (copy + draw.Draw), got %d (err=%v): %v", len(vsOrig), err, vsOrig)
+	}
+	vsLevels, err := CheckSetLevelsNeverCallsSaveUndo(tmp)
+	if err != nil || len(vsLevels) != 1 {
+		t.Fatalf("CheckSetLevelsNeverCallsSaveUndo: want 1 helper violation, got %d (err=%v): %v", len(vsLevels), err, vsLevels)
+	}
+	vsReset, err := CheckResetPathsCancelAndClear(tmp)
+	if err != nil {
+		t.Fatalf("CheckResetPathsCancelAndClear: %v", err)
+	}
+	foundOrder, foundLevelsBase := false, false
+	for _, v := range vsReset {
+		if strings.Contains(v.Message, "SkipCrop must call cancelTouchup() before mutating redoStack") {
+			foundOrder = true
+		}
+		if strings.Contains(v.Message, "SkipCrop must clear levelsBaseImage to nil") {
+			foundLevelsBase = true
+		}
+	}
+	if !foundOrder || !foundLevelsBase {
+		t.Fatalf("CheckResetPathsCancelAndClear missed ordering/levelsBaseImage on SkipCrop: %v", vsReset)
+	}
+	vsKey, err := CheckHandleEditorKeyDownGuardsEntry(tmp)
+	if err != nil || len(vsKey) != 2 {
+		t.Fatalf("CheckHandleEditorKeyDownGuardsEntry: inverted/AND guard must trigger 2 violations, got %d (err=%v): %v", len(vsKey), err, vsKey)
+	}
+}

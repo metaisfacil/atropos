@@ -4,6 +4,7 @@
 # Platform detection
 # ---------------------------------------------------------------------------
 ifeq ($(OS),Windows_NT)
+SHELL := cmd.exe
 EXE_NAME := atropos.exe
 NULL := NUL
 else

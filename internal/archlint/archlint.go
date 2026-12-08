@@ -380,12 +380,32 @@ func CheckOriginalImageImmutable(root string) ([]Violation, error) {
 						}
 					}
 				case *ast.CallExpr:
-					if sel, ok := node.Fun.(*ast.SelectorExpr); ok && strings.HasPrefix(sel.Sel.Name, "Set") && isSelectorNamed(sel.X, "originalImage") {
+					if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+						if strings.HasPrefix(sel.Sel.Name, "Set") && isSelectorNamed(sel.X, "originalImage") {
+							vs = append(vs, Violation{
+								Rule:    "OriginalImageImmutable",
+								File:    pf.relPath,
+								Line:    lineOf(pf.fset, node.Pos()),
+								Message: fmt.Sprintf("%s must not call %s on originalImage", fnName, sel.Sel.Name),
+							})
+						}
+						// Catch draw.Draw(a.originalImage, ...) / draw.DrawMask(a.originalImage, ...).
+						if (sel.Sel.Name == "Draw" || sel.Sel.Name == "DrawMask") && len(node.Args) > 0 && isSelectorNamed(node.Args[0], "originalImage") {
+							vs = append(vs, Violation{
+								Rule:    "OriginalImageImmutable",
+								File:    pf.relPath,
+								Line:    lineOf(pf.fset, node.Pos()),
+								Message: fmt.Sprintf("%s must not draw into originalImage", fnName),
+							})
+						}
+					}
+					// Catch copy(a.originalImage.Pix[...], ...) and clear(a.originalImage.Pix[...]).
+					if id, ok := node.Fun.(*ast.Ident); ok && (id.Name == "copy" || id.Name == "clear") && len(node.Args) > 0 && isOriginalImagePixExpr(node.Args[0]) {
 						vs = append(vs, Violation{
 							Rule:    "OriginalImageImmutable",
 							File:    pf.relPath,
 							Line:    lineOf(pf.fset, node.Pos()),
-							Message: fmt.Sprintf("%s must not call %s on originalImage", fnName, sel.Sel.Name),
+							Message: fmt.Sprintf("%s must not mutate originalImage.Pix via %s()", fnName, id.Name),
 						})
 					}
 				}
@@ -394,6 +414,21 @@ func CheckOriginalImageImmutable(root string) ([]Violation, error) {
 		}
 	}
 	return vs, nil
+}
+
+func isOriginalImagePixExpr(expr ast.Expr) bool {
+	for {
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.SliceExpr:
+			expr = e.X
+		case *ast.SelectorExpr:
+			return e.Sel.Name == "Pix" && isSelectorNamed(e.X, "originalImage")
+		default:
+			return false
+		}
+	}
 }
 
 func findAppMethod(files []parsedFile, name string) (parsedFile, *ast.FuncDecl, bool) {
@@ -564,7 +599,9 @@ func CheckPatchMatchIndirectionAndWarpFill(root string) ([]Violation, error) {
 }
 
 // CheckSetLevelsNeverCallsSaveUndo ensures SetLevels remains non-committing so
-// slider drags cannot flood undo history.
+// slider drags cannot flood undo history (including via (*App) helpers, except
+// discSelectionLevels which intentionally bakes whole-disc levels once per
+// selection transition before clearing postDiscBlack/White).
 func CheckSetLevelsNeverCallsSaveUndo(root string) ([]Violation, error) {
 	files, err := parseDirNonTest(root, "internal/app")
 	if err != nil {
@@ -574,24 +611,102 @@ func CheckSetLevelsNeverCallsSaveUndo(root string) ([]Violation, error) {
 	if !ok {
 		return []Violation{{Rule: "SetLevelsNeverCallsSaveUndo", Message: "(*App).SetLevels not found"}}, nil
 	}
+	// discSelectionLevels is the single guarded once-per-bake transition from
+	// whole-disc levels into a selection-scoped levels edit.
+	allowedHelpers := map[string]bool{
+		"discSelectionLevels": true,
+	}
 	var vs []Violation
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
+	visited := map[string]bool{"SetLevels": true}
+	var walk func(curPF parsedFile, curFD *ast.FuncDecl)
+	walk = func(curPF parsedFile, curFD *ast.FuncDecl) {
+		curName := curFD.Name.Name
+		recvName := methodRecvName(curFD)
+		ast.Inspect(curFD.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			recvID, ok := sel.X.(*ast.Ident)
+			if !ok || recvID.Name != recvName {
+				return true
+			}
+			target := sel.Sel.Name
+			if target == "saveUndo" || target == "saveDiscRotationUndo" {
+				via := ""
+				if curName != "SetLevels" {
+					via = fmt.Sprintf(" via helper %s", curName)
+				}
+				vs = append(vs, Violation{
+					Rule:    "SetLevelsNeverCallsSaveUndo",
+					File:    curPF.relPath,
+					Line:    lineOf(curPF.fset, call.Pos()),
+					Message: fmt.Sprintf("SetLevels must not call %s%s (slider ticks would flood undoStack)", target, via),
+				})
+				return true
+			}
+			if !allowedHelpers[target] && !visited[target] {
+				if hPF, hFD, found := findAppMethod(files, target); found {
+					visited[target] = true
+					walk(hPF, hFD)
+				}
+			}
+			return true
+		})
+	}
+	walk(pf, fd)
+	return vs, nil
+}
+
+func methodRecvName(fd *ast.FuncDecl) string {
+	if fd == nil || fd.Recv == nil || len(fd.Recv.List) == 0 || len(fd.Recv.List[0].Names) == 0 {
+		return ""
+	}
+	return fd.Recv.List[0].Names[0].Name
+}
+
+func firstMethodCallPos(body *ast.BlockStmt, name string) token.Pos {
+	pos := token.NoPos
+	ast.Inspect(body, func(n ast.Node) bool {
+		if pos != token.NoPos {
+			return false
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok &&
-			(sel.Sel.Name == "saveUndo" || sel.Sel.Name == "saveDiscRotationUndo") {
-			vs = append(vs, Violation{
-				Rule:    "SetLevelsNeverCallsSaveUndo",
-				File:    pf.relPath,
-				Line:    lineOf(pf.fset, call.Pos()),
-				Message: "SetLevels must not call saveUndo (slider ticks would flood undoStack)",
-			})
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
+			pos = call.Pos()
+			return false
 		}
 		return true
 	})
-	return vs, nil
+	return pos
+}
+
+func firstFieldAssignPos(body *ast.BlockStmt, field string) token.Pos {
+	pos := token.NoPos
+	ast.Inspect(body, func(n ast.Node) bool {
+		if pos != token.NoPos {
+			return false
+		}
+		as, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for _, lhs := range as.Lhs {
+			if isSelectorNamed(lhs, field) {
+				pos = lhs.Pos()
+				return false
+			}
+		}
+		return true
+	})
+	return pos
 }
 
 func bodyCallsMethod(body *ast.BlockStmt, name string) bool {
@@ -705,6 +820,7 @@ func CheckResetPathsCancelAndClear(root string) ([]Violation, error) {
 	}
 
 	if pf, fd, ok := findAppMethod(files, "resetModeState"); ok {
+		cancelPos := firstMethodCallPos(fd.Body, "cancelTouchup")
 		for _, reqCall := range []string{"cancelTouchup", "CancelCornerDetect", "CancelSAM3"} {
 			if !bodyCallsMethod(fd.Body, reqCall) {
 				vs = append(vs, Violation{
@@ -723,6 +839,13 @@ func CheckResetPathsCancelAndClear(root string) ([]Violation, error) {
 					Line:    lineOf(pf.fset, fd.Pos()),
 					Message: fmt.Sprintf("resetModeState must clear %s to nil", field),
 				})
+			} else if assignPos := firstFieldAssignPos(fd.Body, field); cancelPos != token.NoPos && assignPos != token.NoPos && assignPos < cancelPos {
+				vs = append(vs, Violation{
+					Rule:    "ResetPathsCancelAndClear",
+					File:    pf.relPath,
+					Line:    lineOf(pf.fset, assignPos),
+					Message: fmt.Sprintf("resetModeState must call cancelTouchup() before mutating %s", field),
+				})
 			}
 		}
 	} else {
@@ -730,6 +853,7 @@ func CheckResetPathsCancelAndClear(root string) ([]Violation, error) {
 	}
 
 	if pf, fd, ok := findAppMethod(files, "SkipCrop"); ok {
+		cancelPos := firstMethodCallPos(fd.Body, "cancelTouchup")
 		for _, reqCall := range []string{"cancelTouchup", "CancelCornerDetect", "CancelSAM3"} {
 			if !bodyCallsMethod(fd.Body, reqCall) {
 				vs = append(vs, Violation{
@@ -740,7 +864,7 @@ func CheckResetPathsCancelAndClear(root string) ([]Violation, error) {
 				})
 			}
 		}
-		for _, field := range []string{"descreenBaseImage", "descreenResultImage"} {
+		for _, field := range []string{"levelsBaseImage", "descreenBaseImage", "descreenResultImage", "redoStack"} {
 			if !bodyAssignsFieldNil(fd.Body, field) {
 				vs = append(vs, Violation{
 					Rule:    "ResetPathsCancelAndClear",
@@ -748,8 +872,17 @@ func CheckResetPathsCancelAndClear(root string) ([]Violation, error) {
 					Line:    lineOf(pf.fset, fd.Pos()),
 					Message: fmt.Sprintf("SkipCrop must clear %s to nil", field),
 				})
+			} else if assignPos := firstFieldAssignPos(fd.Body, field); cancelPos != token.NoPos && assignPos != token.NoPos && assignPos < cancelPos {
+				vs = append(vs, Violation{
+					Rule:    "ResetPathsCancelAndClear",
+					File:    pf.relPath,
+					Line:    lineOf(pf.fset, assignPos),
+					Message: fmt.Sprintf("SkipCrop must call cancelTouchup() before mutating %s", field),
+				})
 			}
 		}
+	} else {
+		vs = append(vs, Violation{Rule: "ResetPathsCancelAndClear", Message: "missing (*App).SkipCrop"})
 	}
 
 	return vs, nil
@@ -1049,19 +1182,14 @@ func CheckHandleEditorKeyDownGuardsEntry(root string) ([]Violation, error) {
 		if _, isRet := ifStmt.Body.List[0].(*ast.ReturnStmt); !isRet {
 			break
 		}
-		ast.Inspect(ifStmt.Cond, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.SelectorExpr:
-				if x.Sel.Name == "Press" || x.Sel.Name == "State" {
-					hasPressGuard = true
-				}
-			case *ast.CallExpr:
-				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "hasOpenModal" {
-					hasModalGuard = true
-				}
+		for _, term := range flattenOrTerms(ifStmt.Cond) {
+			if isNotKeyPressTerm(term) {
+				hasPressGuard = true
 			}
-			return true
-		})
+			if isOpenModalTerm(term) {
+				hasModalGuard = true
+			}
+		}
 	}
 	var vs []Violation
 	if !hasPressGuard {
@@ -1081,4 +1209,54 @@ func CheckHandleEditorKeyDownGuardsEntry(root string) ([]Violation, error) {
 		})
 	}
 	return vs, nil
+}
+
+func unwrapParen(expr ast.Expr) ast.Expr {
+	for {
+		p, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = p.X
+	}
+}
+
+func flattenOrTerms(expr ast.Expr) []ast.Expr {
+	expr = unwrapParen(expr)
+	if bin, ok := expr.(*ast.BinaryExpr); ok && bin.Op == token.LOR {
+		return append(flattenOrTerms(bin.X), flattenOrTerms(bin.Y)...)
+	}
+	return []ast.Expr{expr}
+}
+
+func isNotKeyPressTerm(expr ast.Expr) bool {
+	expr = unwrapParen(expr)
+	if un, ok := expr.(*ast.UnaryExpr); ok && un.Op == token.NOT {
+		bin, ok := unwrapParen(un.X).(*ast.BinaryExpr)
+		return ok && bin.Op == token.EQL && isStateAndPressPair(bin.X, bin.Y)
+	}
+	bin, ok := expr.(*ast.BinaryExpr)
+	return ok && bin.Op == token.NEQ && isStateAndPressPair(bin.X, bin.Y)
+}
+
+func isStateAndPressPair(a, b ast.Expr) bool {
+	isState := func(e ast.Expr) bool {
+		sel, ok := unwrapParen(e).(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == "State"
+	}
+	isPress := func(e ast.Expr) bool {
+		sel, ok := unwrapParen(e).(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == "Press"
+	}
+	return (isState(a) && isPress(b)) || (isState(b) && isPress(a))
+}
+
+func isOpenModalTerm(expr ast.Expr) bool {
+	expr = unwrapParen(expr)
+	if call, ok := expr.(*ast.CallExpr); ok {
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "hasOpenModal" {
+			return true
+		}
+	}
+	return false
 }
