@@ -1,6 +1,7 @@
 package appapi
 
 import (
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/color"
@@ -529,19 +530,19 @@ type DiscSettings struct {
 
 // ParseHexColor parses a CSS hex colour string ("#rrggbb" or "#rgb") into color.NRGBA.
 func ParseHexColor(s string) (color.NRGBA, error) {
+	raw := s
 	s = strings.TrimPrefix(s, "#")
 	if len(s) == 3 {
 		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
 	}
 	if len(s) != 6 {
-		return color.NRGBA{}, fmt.Errorf("invalid hex color %q", s)
+		return color.NRGBA{}, fmt.Errorf("invalid hex color %q", raw)
 	}
-	var r, g, b uint8
-	_, err := fmt.Sscanf(s, "%02x%02x%02x", &r, &g, &b)
-	if err != nil {
-		return color.NRGBA{}, err
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != 3 {
+		return color.NRGBA{}, fmt.Errorf("invalid hex color %q", raw)
 	}
-	return color.NRGBA{R: r, G: g, B: b, A: 255}, nil
+	return color.NRGBA{R: b[0], G: b[1], B: b[2], A: 255}, nil
 }
 
 // CalibrationLoadRequest specifies a calibration image file path to decode.

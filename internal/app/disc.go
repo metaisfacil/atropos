@@ -98,6 +98,13 @@ func (a *App) DrawDisc(req DiscDrawRequest) (*ProcessResult, error) {
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")
 	}
+	if req.Radius <= 0 {
+		return nil, fmt.Errorf("disc radius must be positive")
+	}
+	cropRect := image.Rect(req.CenterX-req.Radius, req.CenterY-req.Radius, req.CenterX+req.Radius, req.CenterY+req.Radius).Intersect(a.currentImage.Bounds())
+	if cropRect.Empty() {
+		return nil, fmt.Errorf("disc lies outside image bounds")
+	}
 	descreenReset := a.descreenResultImage != nil
 	a.saveUndo()
 	a.cropSkipped = false

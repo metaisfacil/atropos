@@ -484,6 +484,7 @@ func (a *App) DetectCorners(req CornerDetectRequest) (*ProcessResult, error) {
 		a.logf(msg)
 		return nil, errors.New(msg)
 	}
+	a.cancelTouchup()
 	a.selectedCorners = nil
 
 	ctx, generation, finish := a.beginCornerDetection()
@@ -810,12 +811,11 @@ func cornerSnapRadius(w, h int) float64 {
 // After 4 corners the perspective warp is performed automatically.
 // For clicks 1–3 no preview is returned — the frontend renders dots via SVG.
 func (a *App) ClickCorner(req ClickCornerRequest) (*ClickCornerResult, error) {
-	a.cancelTouchup()
-	a.redoStack = nil
 	a.logf("ClickCorner: x=%d y=%d custom=%v", req.X, req.Y, req.Custom)
 	if !a.imageLoaded {
 		return nil, fmt.Errorf("no image loaded")
 	}
+	a.cancelTouchup()
 
 	descreenReset := a.descreenResultImage != nil
 	// Snap to nearest detected corner unless custom mode
@@ -846,6 +846,7 @@ func (a *App) ClickCorner(req ClickCornerRequest) (*ClickCornerResult, error) {
 	count := len(a.selectedCorners)
 
 	if count < 4 {
+		a.redoStack = nil
 		return &ClickCornerResult{
 			SnappedX: pt.X,
 			SnappedY: pt.Y,
@@ -948,12 +949,12 @@ func (a *App) ResetCorners() (*ProcessResult, error) {
 // SkipCrop sets warpedImage to the current image so that adjustments can be
 // saved without performing a perspective crop.
 func (a *App) SkipCrop() (*ProcessResult, error) {
-	a.redoStack = nil
 	a.logf("SkipCrop")
 	if a.currentImage == nil {
 		return nil, fmt.Errorf("no image loaded")
 	}
 	a.cancelTouchup()
+	a.redoStack = nil
 	a.CancelCornerDetect()
 	a.CancelSAM3()
 	descreenReset := a.descreenResultImage != nil

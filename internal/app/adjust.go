@@ -268,24 +268,39 @@ func (a *App) Crop(req CropRequest) (*ProcessResult, error) {
 		return &ProcessResult{Preview: preview, Width: b.Dx(), Height: b.Dy(), Message: "Image edge is already one pixel"}, nil
 	}
 	var insetDelta int
+	var nextInsets discCropInsets
 	discLive := a.discEditing()
 	if discLive {
+		reqRect := a.discCropRect(a.discBaseImage)
+		reqBounds := image.Rect(0, 0, reqRect.Dx(), reqRect.Dy())
+		curKeep := a.discCropInsets.rect(reqBounds)
+		nextInsets = a.discCropInsets
 		switch req.Direction {
 		case "top":
-			insetDelta = a.discScaledLength(r.Min.Y-b.Min.Y, true)
+			insetDelta = min(a.discScaledLength(r.Min.Y-b.Min.Y, true), max(0, curKeep.Dy()-1))
+			nextInsets.top += insetDelta
 		case "bottom":
-			insetDelta = a.discScaledLength(b.Max.Y-r.Max.Y, true)
+			insetDelta = min(a.discScaledLength(b.Max.Y-r.Max.Y, true), max(0, curKeep.Dy()-1))
+			nextInsets.bottom += insetDelta
 		case "left":
-			insetDelta = a.discScaledLength(r.Min.X-b.Min.X, false)
+			insetDelta = min(a.discScaledLength(r.Min.X-b.Min.X, false), max(0, curKeep.Dx()-1))
+			nextInsets.left += insetDelta
 		case "right":
-			insetDelta = a.discScaledLength(b.Max.X-r.Max.X, false)
+			insetDelta = min(a.discScaledLength(b.Max.X-r.Max.X, false), max(0, curKeep.Dx()-1))
+			nextInsets.right += insetDelta
 		}
-		if insetDelta <= 0 {
+		nextKeep := nextInsets.rect(reqBounds)
+		if insetDelta <= 0 || nextKeep == curKeep {
 			preview, err := a.imagePreviewURL(a.warpedImage)
 			if err != nil {
 				return nil, err
 			}
-			return &ProcessResult{Preview: preview, Width: b.Dx(), Height: b.Dy(), Message: "Crop amount is smaller than one source pixel", Changed: false}, nil
+			msg := "Crop amount is smaller than one source pixel"
+			if curKeep.Dx() <= 1 && (req.Direction == "left" || req.Direction == "right") ||
+				curKeep.Dy() <= 1 && (req.Direction == "top" || req.Direction == "bottom") {
+				msg = "Image edge is already one pixel"
+			}
+			return &ProcessResult{Preview: preview, Width: b.Dx(), Height: b.Dy(), Message: msg, Changed: false}, nil
 		}
 	}
 	descreenReset := a.descreenResultImage != nil
@@ -294,16 +309,7 @@ func (a *App) Crop(req CropRequest) (*ProcessResult, error) {
 	if discLive {
 		// Edge crops are disc insets (in unscaled render pixels), so the disc
 		// stays live. Unscaled, the direct crop below is exactly the redraw.
-		switch req.Direction {
-		case "top":
-			a.discCropInsets.top += insetDelta
-		case "bottom":
-			a.discCropInsets.bottom += insetDelta
-		case "left":
-			a.discCropInsets.left += insetDelta
-		case "right":
-			a.discCropInsets.right += insetDelta
-		}
+		a.discCropInsets = nextInsets
 		if !a.discScale.identity() {
 			result, err := a.redrawDisc()
 			if err != nil {

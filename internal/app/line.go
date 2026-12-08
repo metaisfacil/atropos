@@ -67,6 +67,9 @@ func (a *App) ProcessLines() (*ProcessResult, error) {
 	if len(a.lines) != 4 {
 		return nil, fmt.Errorf("need exactly 4 lines")
 	}
+	if a.originalImage == nil {
+		return nil, fmt.Errorf("no image loaded")
+	}
 
 	var intersections []image.Point
 	for i := 0; i < 4; i++ {
