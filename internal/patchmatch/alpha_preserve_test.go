@@ -51,3 +51,28 @@ func TestFillPreservesAlphaOfUnmaskedPixels(t *testing.T) {
 		}
 	}
 }
+
+func TestFillExtremeStripBorderMaskDoesNotPanicOnZeroPeelDim(t *testing.T) {
+	// >1024:1 aspect ratio with border-touching mask where float32(h)*peelScale+0.5 rounds to 0.
+	const w, h = 8192, 7
+	src := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 120, G: 130, B: 140, A: 255})
+		}
+	}
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	// Border-touching mask on left end so peel == true.
+	for y := 0; y < h; y++ {
+		for x := 0; x < 300; x++ {
+			mask.SetAlpha(x, y, color.Alpha{A: 255})
+		}
+	}
+	out, err := Fill(context.Background(), src, mask, 7, 1)
+	if err != nil {
+		t.Fatalf("Fill on 8192x7 strip failed: %v", err)
+	}
+	if out.Bounds().Dx() != w || out.Bounds().Dy() != h {
+		t.Fatalf("unexpected bounds %v", out.Bounds())
+	}
+}

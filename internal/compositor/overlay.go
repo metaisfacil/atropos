@@ -57,7 +57,7 @@ func AlignOverlay(images []*image.NRGBA) (*OverlaySession, error) {
 	if aw > compositorMaxOutDim || ah > compositorMaxOutDim {
 		return nil, fmt.Errorf("compositor: reference image exceeds %d pixels per side", compositorMaxOutDim)
 	}
-	anchorFeatures, anchorScale := stitchDetectAndDescribe(anchor)
+	anchorFeatures, anchorScaleX, anchorScaleY := stitchDetectAndDescribe(anchor)
 	if len(anchorFeatures) < compositorMinMatches {
 		return nil, errors.New("compositor: too few features in the reference scan")
 	}
@@ -65,20 +65,24 @@ func AlignOverlay(images []*image.NRGBA) (*OverlaySession, error) {
 	s.images[0] = anchor
 	s.inverse[0] = stitchIdentity()
 	for i := 1; i < len(images); i++ {
-		work, scale := overlayWorkImage(images[i])
+		work, scaleX, scaleY := overlayWorkImage(images[i])
 		var best stitchH
 		bestCount, bestTurn := 0, -1
 		for turn := 0; turn < 4; turn++ {
-			features, _ := stitchDetectAndDescribe(work)
+			sx, sy := scaleX, scaleY
+			if turn%2 != 0 {
+				sx, sy = scaleY, scaleX
+			}
+			features, _, _ := stitchDetectAndDescribe(work)
 			matches := stitchMatchFeatures(features, anchorFeatures)
 			if len(matches) >= compositorMinMatches {
 				src, dst := make([]stitchPt, len(matches)), make([]stitchPt, len(matches))
 				for k, m := range matches {
-					src[k] = stitchPt{features[m.A].Pt.X / scale, features[m.A].Pt.Y / scale}
-					dst[k] = stitchPt{anchorFeatures[m.B].Pt.X / anchorScale, anchorFeatures[m.B].Pt.Y / anchorScale}
+					src[k] = stitchPt{features[m.A].Pt.X / sx, features[m.A].Pt.Y / sy}
+					dst[k] = stitchPt{anchorFeatures[m.B].Pt.X / anchorScaleX, anchorFeatures[m.B].Pt.Y / anchorScaleY}
 				}
 				H, inliers, ok := stitchRANSAC(src, dst)
-				if ok && len(inliers) > bestCount && overlayPlausible(H, work.Bounds().Dx(), work.Bounds().Dy(), scale, aw, ah) {
+				if ok && len(inliers) > bestCount && overlayPlausible(H, work.Bounds().Dx(), work.Bounds().Dy(), sx, sy, aw, ah) {
 					best, bestCount, bestTurn = H, len(inliers), turn
 				}
 			}
@@ -102,19 +106,21 @@ func AlignOverlay(images []*image.NRGBA) (*OverlaySession, error) {
 	return s, nil
 }
 
-func overlayWorkImage(img *image.NRGBA) (*image.NRGBA, float64) {
+func overlayWorkImage(img *image.NRGBA) (*image.NRGBA, float64, float64) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	if max(w, h) <= compositorWorkDim {
-		return img, 1
+		return img, 1, 1
 	}
 	scale := float64(compositorWorkDim) / float64(max(w, h))
-	return raster.ResizeNRGBA(img, max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))), scale
+	nw := max(1, int(math.Round(float64(w)*scale)))
+	nh := max(1, int(math.Round(float64(h)*scale)))
+	return raster.ResizeNRGBA(img, nw, nh), float64(nw) / float64(w), float64(nh) / float64(h)
 }
 
 // Reject registrations which barely touch the reference or have implausible
 // scale. This is especially useful on repeated lines of booklet text.
-func overlayPlausible(H stitchH, workW, workH int, scale float64, anchorW, anchorH int) bool {
-	w, h := float64(workW)/scale, float64(workH)/scale
+func overlayPlausible(H stitchH, workW, workH int, scaleX, scaleY float64, anchorW, anchorH int) bool {
+	w, h := float64(workW)/scaleX, float64(workH)/scaleY
 	p := [4]stitchPt{stitchApply(H, stitchPt{0, 0}), stitchApply(H, stitchPt{w, 0}), stitchApply(H, stitchPt{0, h}), stitchApply(H, stitchPt{w, h})}
 	for _, v := range p {
 		if math.IsNaN(v.X) || math.IsNaN(v.Y) || math.IsInf(v.X, 0) || math.IsInf(v.Y, 0) {

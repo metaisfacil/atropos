@@ -75,9 +75,10 @@ func Stitch(imgs []*image.NRGBA) (*image.NRGBA, error) {
 
 	// 1. Detect features in every image at working resolution.
 	feats := make([][]stitchFeature, n)
-	scales := make([]float64, n)
+	scaleX := make([]float64, n)
+	scaleY := make([]float64, n)
 	for i, img := range imgs {
-		feats[i], scales[i] = stitchDetectAndDescribe(img)
+		feats[i], scaleX[i], scaleY[i] = stitchDetectAndDescribe(img)
 		if len(feats[i]) < compositorMinMatches {
 			return nil, fmt.Errorf("compositor: too few features in image %d (%d found)", i, len(feats[i]))
 		}
@@ -93,13 +94,14 @@ func Stitch(imgs []*image.NRGBA) (*image.NRGBA, error) {
 			return nil, fmt.Errorf("compositor: insufficient feature matches between image %d and %d (%d found, need %d)", i-1, i, len(matches), compositorMinMatches)
 		}
 
-		// Convert working-resolution coords to full-resolution.
+		// Convert working-resolution coords to full-resolution using exact per-axis scales.
 		srcPts := make([]stitchPt, len(matches))
 		dstPts := make([]stitchPt, len(matches))
-		si, di := scales[i], scales[i-1]
+		six, siy := scaleX[i], scaleY[i]
+		dix, diy := scaleX[i-1], scaleY[i-1]
 		for k, m := range matches {
-			srcPts[k] = stitchPt{feats[i][m.A].Pt.X / si, feats[i][m.A].Pt.Y / si}
-			dstPts[k] = stitchPt{feats[i-1][m.B].Pt.X / di, feats[i-1][m.B].Pt.Y / di}
+			srcPts[k] = stitchPt{feats[i][m.A].Pt.X / six, feats[i][m.A].Pt.Y / siy}
+			dstPts[k] = stitchPt{feats[i-1][m.B].Pt.X / dix, feats[i-1][m.B].Pt.Y / diy}
 		}
 
 		// RANSAC: find H mapping from image i → image i-1.
@@ -131,17 +133,22 @@ func Stitch(imgs []*image.NRGBA) (*image.NRGBA, error) {
 
 // stitchDetectAndDescribe detects Shi-Tomasi corners and extracts normalised
 // patch descriptors from a downsampled working copy of img.
-// Returns the features and the scale factor (working / full).
-func stitchDetectAndDescribe(img *image.NRGBA) ([]stitchFeature, float64) {
+// Returns the features and the exact per-axis scale factors (working / full).
+func stitchDetectAndDescribe(img *image.NRGBA) ([]stitchFeature, float64, float64) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, 1, 1
+	}
 
-	scale := 1.0
+	scaleX, scaleY := 1.0, 1.0
 	workImg := img
 	if mx := max(w, h); mx > compositorWorkDim {
-		scale = float64(compositorWorkDim) / float64(mx)
-		nw := int(float64(w) * scale)
-		nh := int(float64(h) * scale)
+		scale := float64(compositorWorkDim) / float64(mx)
+		nw := max(1, int(math.Round(float64(w)*scale)))
+		nh := max(1, int(math.Round(float64(h)*scale)))
+		scaleX = float64(nw) / float64(w)
+		scaleY = float64(nh) / float64(h)
 		workImg = raster.ResizeNRGBA(img, nw, nh)
 	}
 
@@ -160,7 +167,7 @@ func stitchDetectAndDescribe(img *image.NRGBA) ([]stitchFeature, float64) {
 			Desc: desc,
 		})
 	}
-	return feats, scale
+	return feats, scaleX, scaleY
 }
 
 // stitchPatchDesc extracts a normalised (zero-mean, unit-variance) grayscale

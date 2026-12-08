@@ -97,3 +97,20 @@ func TestOverlayMaskFeather(t *testing.T) {
 		t.Fatal("accepted feather above 100%")
 	}
 }
+
+func TestOverlayAndStitchPerAxisScalePrecision(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 4000, 2999))
+	work, sx, sy := overlayWorkImage(img)
+	if gotW := float64(work.Bounds().Dx()) / sx; gotW < 3999.99 || gotW > 4000.01 {
+		t.Fatalf("workW/sx = %.4f, want 4000", gotW)
+	}
+	if gotH := float64(work.Bounds().Dy()) / sy; gotH < 2998.99 || gotH > 2999.01 {
+		t.Fatalf("workH/sy = %.4f, want 2999", gotH)
+	}
+
+	strip := image.NewNRGBA(image.Rect(0, 0, 2001, 1))
+	_, ssx, ssy := stitchDetectAndDescribe(strip)
+	if ssx <= 0 || ssy <= 0 {
+		t.Fatalf("invalid strip scales (%v, %v)", ssx, ssy)
+	}
+}

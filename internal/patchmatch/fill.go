@@ -190,7 +190,7 @@ func patchMatchFillLocal(ctx context.Context, source *image.NRGBA, targetMask *i
 		// The peel scale sets the coarsest pyramid level (min side of the peel
 		// image, but never more than half the image).
 		peelScale = synthesisPeelScale(w, h, maxDist)
-		peelW, peelH := int(float32(w)*peelScale+0.5), int(float32(h)*peelScale+0.5)
+		peelW, peelH := maxInt(1, int(float32(w)*peelScale+0.5)), maxInt(1, int(float32(h)*peelScale+0.5))
 		minCoarse = minInt(minInt(peelW, peelH), minInt(w, h)/2)
 	}
 	levels := synthesisPyramid(source, targetMask, minCoarse)
@@ -207,7 +207,7 @@ func patchMatchFillLocal(ctx context.Context, source *image.NRGBA, targetMask *i
 	var parent *synthesisSolution
 	if peel {
 		peelSrc, peelMask := synthesisBlackHole(source, targetMask), targetMask
-		peelW, peelH := int(float32(w)*peelScale+0.5), int(float32(h)*peelScale+0.5)
+		peelW, peelH := maxInt(1, int(float32(w)*peelScale+0.5)), maxInt(1, int(float32(h)*peelScale+0.5))
 		if peelW != w || peelH != h {
 			if levels[0].w == peelW && levels[0].h == peelH && levels[0].src != nil && levels[0].targetMask != nil {
 				peelSrc, peelMask = levels[0].src, levels[0].targetMask

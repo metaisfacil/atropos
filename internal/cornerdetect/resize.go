@@ -14,6 +14,9 @@ func ResizeGray(src *image.Gray, newW, newH int) *image.Gray {
 		return src
 	}
 	dst := image.NewGray(image.Rect(0, 0, newW, newH))
+	if origW <= 0 || origH <= 0 {
+		return dst
+	}
 
 	if newW < origW || newH < origH {
 		if factor := origW / newW; (factor == 2 || factor == 4) &&
@@ -62,9 +65,11 @@ func ResizeGray(src *image.Gray, newW, newH int) *image.Gray {
 
 	for y := 0; y < newH; y++ {
 		sy := y * origH / newH
+		srcRow := sy * src.Stride
+		dstRow := y * dst.Stride
 		for x := 0; x < newW; x++ {
 			sx := x * origW / newW
-			dst.SetGray(x, y, src.GrayAt(sx, sy))
+			dst.Pix[dstRow+x] = src.Pix[srcRow+sx]
 		}
 	}
 	return dst

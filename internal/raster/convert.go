@@ -153,7 +153,7 @@ func resizeNRGBAToGray(src *image.NRGBA, newW, newH, accent int, includeRaw bool
 	if includeRaw {
 		rawDst = image.NewGray(image.Rect(0, 0, newW, newH))
 	}
-	if newW <= 0 || newH <= 0 {
+	if newW <= 0 || newH <= 0 || origW <= 0 || origH <= 0 {
 		return dst, rawDst
 	}
 	if newW == origW && newH == origH {
@@ -215,6 +215,9 @@ func ResizeNRGBA(src *image.NRGBA, newW, newH int) *image.NRGBA {
 		return src
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, newW, newH))
+	if origW <= 0 || origH <= 0 {
+		return dst
+	}
 	var wg sync.WaitGroup
 	workers := runtime.NumCPU()
 	rowsPer := (newH + workers - 1) / workers
@@ -227,11 +230,11 @@ func ResizeNRGBA(src *image.NRGBA, newW, newH int) *image.NRGBA {
 		go func(y0, y1 int) {
 			defer wg.Done()
 			for y := y0; y < y1; y++ {
-				sy := b.Min.Y + y*origH/newH
+				sy := y * origH / newH
 				srcRow := sy * src.Stride
 				dstRow := y * dst.Stride
 				for x := 0; x < newW; x++ {
-					sx := b.Min.X + x*origW/newW
+					sx := x * origW / newW
 					si := srcRow + sx*4
 					di := dstRow + x*4
 					copy(dst.Pix[di:di+4], src.Pix[si:si+4])

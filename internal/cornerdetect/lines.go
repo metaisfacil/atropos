@@ -189,9 +189,13 @@ func LineDerivedCornerProposals(ctx context.Context, grayImages []*image.Gray, m
 	}
 
 	var lines []boundaryLine
+	var firstGray *image.Gray
 	for _, gray := range grayImages {
 		if gray == nil {
 			continue
+		}
+		if firstGray == nil {
+			firstGray = gray
 		}
 		found, err := detectBoundaryLines(ctx, gray)
 		if err != nil {
@@ -202,10 +206,10 @@ func LineDerivedCornerProposals(ctx context.Context, grayImages []*image.Gray, m
 		}
 	}
 
-	if len(lines) < 2 {
+	if len(lines) < 2 || firstGray == nil {
 		return nil, nil
 	}
-	w, h := grayImages[0].Bounds().Dx(), grayImages[0].Bounds().Dy()
+	w, h := firstGray.Bounds().Dx(), firstGray.Bounds().Dy()
 	shortSide := float64(min(w, h))
 	endpointPad := math.Max(12, shortSide*0.035)
 	margin := shortSide * 0.025
@@ -521,7 +525,7 @@ func detectBoundaryLines(ctx context.Context, src *image.Gray) ([]boundaryLine, 
 		theta := float64(peak.thetaBin) * math.Pi / boundaryThetaBins
 		duplicate := false
 		for _, accepted := range lines {
-			if angleDistance(theta, accepted.theta) < 3*math.Pi/180 && math.Abs(float64(peak.rhoBin)-accepted.rho) < 9 {
+			if houghLinesClose(theta, float64(peak.rhoBin), accepted.theta, accepted.rho, 3*math.Pi/180, 9) {
 				duplicate = true
 				break
 			}
@@ -644,9 +648,20 @@ func isImageBorderLine(line boundaryLine, w, h int) bool {
 		(line.startY >= float64(h-1)-border && line.endY >= float64(h-1)-border)
 }
 
+func houghLinesClose(theta1, rho1, theta2, rho2, maxAngle, maxRho float64) bool {
+	if angleDistance(theta1, theta2) >= maxAngle {
+		return false
+	}
+	r2 := rho2
+	if math.Abs(theta1-theta2) > math.Pi/2 {
+		r2 = -r2
+	}
+	return math.Abs(rho1-r2) < maxRho
+}
+
 func mergeBoundaryLine(lines []boundaryLine, candidate boundaryLine) []boundaryLine {
 	for i, existing := range lines {
-		if angleDistance(candidate.theta, existing.theta) < 2.5*math.Pi/180 && math.Abs(candidate.rho-existing.rho) < 8 {
+		if houghLinesClose(candidate.theta, candidate.rho, existing.theta, existing.rho, 2.5*math.Pi/180, 8) {
 			if candidate.score > existing.score {
 				lines[i] = candidate
 			}
