@@ -1,20 +1,47 @@
 Unicode true
 
-!include "wails_tools.nsh"
+!ifndef PRODUCT_NAME
+  !define PRODUCT_NAME "Atropos"
+!endif
+!ifndef PROJECT_NAME
+  !define PROJECT_NAME "atropos"
+!endif
+!ifndef PRODUCT_EXECUTABLE
+  !define PRODUCT_EXECUTABLE "atropos.exe"
+!endif
+!ifndef PRODUCT_COMPANY
+  !define PRODUCT_COMPANY "Atropos"
+!endif
+!ifndef PRODUCT_COPYRIGHT
+  !define PRODUCT_COPYRIGHT "Copyright (c) 2026"
+!endif
+!ifndef PRODUCT_VERSION
+  !define PRODUCT_VERSION "0.0.0.0"
+!endif
+!ifndef DISPLAY_VERSION
+  !define DISPLAY_VERSION "${PRODUCT_VERSION}"
+!endif
+!ifndef ARCH
+  !define ARCH "amd64"
+!endif
 
-VIProductVersion "${INFO_PRODUCTVERSION}.0"
-VIFileVersion    "${INFO_PRODUCTVERSION}.0"
+!define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 
-VIAddVersionKey "CompanyName"     "${INFO_COMPANYNAME}"
-VIAddVersionKey "FileDescription" "${INFO_PRODUCTNAME} Installer"
-VIAddVersionKey "ProductVersion"  "${INFO_PRODUCTVERSION}"
-VIAddVersionKey "FileVersion"     "${INFO_PRODUCTVERSION}"
-VIAddVersionKey "LegalCopyright"  "${INFO_COPYRIGHT}"
-VIAddVersionKey "ProductName"     "${INFO_PRODUCTNAME}"
+VIProductVersion "${PRODUCT_VERSION}"
+VIFileVersion    "${PRODUCT_VERSION}"
+
+VIAddVersionKey "CompanyName"     "${PRODUCT_COMPANY}"
+VIAddVersionKey "FileDescription" "${PRODUCT_NAME} Installer"
+VIAddVersionKey "ProductVersion"  "${DISPLAY_VERSION}"
+VIAddVersionKey "FileVersion"     "${DISPLAY_VERSION}"
+VIAddVersionKey "LegalCopyright"  "${PRODUCT_COPYRIGHT}"
+VIAddVersionKey "ProductName"     "${PRODUCT_NAME}"
 
 ManifestDPIAware true
+RequestExecutionLevel admin
 
-!include "MUI.nsh"
+!include "MUI2.nsh"
+!include "x64.nsh"
 
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
@@ -31,53 +58,62 @@ ManifestDPIAware true
 
 !insertmacro MUI_LANGUAGE "English"
 
-Name "${INFO_PRODUCTNAME}"
-OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe"
-InstallDir "$PROGRAMFILES64\${INFO_PRODUCTNAME}"
+Name "${PRODUCT_NAME}"
+OutFile "..\..\bin\${PROJECT_NAME}-${ARCH}-installer.exe"
+InstallDir "$PROGRAMFILES64\${PRODUCT_NAME}"
+InstallDirRegKey HKLM "${UNINSTALL_REG_KEY}" "InstallLocation"
 ShowInstDetails show
 
 Function .onInit
-    !insertmacro wails.checkArchitecture
+    ${IfNot} ${RunningX64}
+        MessageBox MB_OK|MB_ICONSTOP "${PRODUCT_NAME} requires 64-bit Windows."
+        Abort
+    ${EndIf}
+    SetRegView 64
+    SetShellVarContext all
+FunctionEnd
+
+Function un.onInit
+    SetRegView 64
+    SetShellVarContext all
 FunctionEnd
 
 ; Main application install. SectionIn RO makes this component mandatory.
 Section "Atropos (required)" SEC_MAIN
     SectionIn RO
 
-    !insertmacro wails.setShellContext
-    !insertmacro wails.webview2runtime
+    SetOutPath "$INSTDIR"
+    File "..\..\bin\${PRODUCT_EXECUTABLE}"
 
-    SetOutPath $INSTDIR
-    !insertmacro wails.files
+    CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
-    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
-
-    !insertmacro wails.associateFiles
-    !insertmacro wails.associateCustomProtocols
-    !insertmacro wails.writeUninstaller
+    WriteUninstaller "$INSTDIR\uninstall.exe"
+    WriteRegStr HKLM "${UNINSTALL_REG_KEY}" "DisplayName" "${PRODUCT_NAME}"
+    WriteRegStr HKLM "${UNINSTALL_REG_KEY}" "DisplayVersion" "${DISPLAY_VERSION}"
+    WriteRegStr HKLM "${UNINSTALL_REG_KEY}" "Publisher" "${PRODUCT_COMPANY}"
+    WriteRegStr HKLM "${UNINSTALL_REG_KEY}" "DisplayIcon" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    WriteRegStr HKLM "${UNINSTALL_REG_KEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKLM "${UNINSTALL_REG_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+    WriteRegDWORD HKLM "${UNINSTALL_REG_KEY}" "NoModify" 1
+    WriteRegDWORD HKLM "${UNINSTALL_REG_KEY}" "NoRepair" 1
 SectionEnd
 
 ; Optional component. /o means it is UNCHECKED by default.
 Section /o "Create a desktop shortcut" SEC_DESKTOP_SHORTCUT
-    !insertmacro wails.setShellContext
-    CreateShortcut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    CreateShortcut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MAIN} "Install Atropos."
-    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DESKTOP_SHORTCUT} "Create a shortcut to Atropos on the desktop. This option is off by default."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MAIN} "Install ${PRODUCT_NAME}."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DESKTOP_SHORTCUT} "Create a shortcut to ${PRODUCT_NAME} on the desktop. This option is off by default."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "uninstall"
-    !insertmacro wails.setShellContext
+    Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
+    Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    Delete "$INSTDIR\uninstall.exe"
+    RMDir "$INSTDIR"
 
-    RMDir /r "$AppData\${PRODUCT_EXECUTABLE}"
-    RMDir /r $INSTDIR
-
-    Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
-    Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
-
-    !insertmacro wails.unassociateFiles
-    !insertmacro wails.unassociateCustomProtocols
-    !insertmacro wails.deleteUninstaller
+    DeleteRegKey HKLM "${UNINSTALL_REG_KEY}"
 SectionEnd
