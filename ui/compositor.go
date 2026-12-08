@@ -765,7 +765,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 
 				// Main body: controls + file list + preview
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					if isOverlay {
+					if c.orientation == "overlay" {
 						return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(14)}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								cg := gtx

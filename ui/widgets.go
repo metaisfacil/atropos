@@ -109,6 +109,7 @@ func newTooltipManager(overlays *overlayManager) *tooltipManager {
 
 func (tm *tooltipManager) beginFrame() {
 	tm.seenThisFrm = false
+	tm.activeBefore = false
 }
 
 func (tm *tooltipManager) endFrame(gtx layout.Context, th *material.Theme) {
@@ -132,9 +133,8 @@ func (tm *tooltipManager) endFrame(gtx layout.Context, th *material.Theme) {
 	if !hasPos {
 		pos = f32.Pt(float32(gtx.Constraints.Max.X)/2, float32(gtx.Constraints.Max.Y)/2)
 	}
-	tm.overlays.deferDraw(func(gtx layout.Context) {
-		drawTooltipCard(gtx, th, hint, pos)
-	})
+	tm.activeBefore = true
+	drawTooltipCard(gtx, th, hint, pos)
 }
 
 func (tm *tooltipManager) tagFor(id string) *tooltipTag {
@@ -482,12 +482,22 @@ func (s *uiSlider) LayoutInt(
 	if s.dragging {
 		displayVal = clamp(int(math.Round(s.dragValue)), minVal, maxVal)
 	}
+	snap := func(v float64) float64 {
+		return float64(clamp(int(math.Round(v)), minVal, maxVal))
+	}
 	return s.layoutSlider(gtx, th, float64(displayVal), float64(minVal), float64(maxVal),
-		fmt.Sprintf("%d%s", displayVal, suffix), pillMinDp, enabled,
+		snap,
+		func(v float64) string {
+			return fmt.Sprintf("%d%s", clamp(int(math.Round(v)), minVal, maxVal), suffix)
+		},
+		pillMinDp, enabled,
 		func(v float64) {
 			iv := clamp(int(math.Round(v)), minVal, maxVal)
-			if onChange != nil && iv != cur {
-				onChange(iv)
+			if iv != cur {
+				cur = iv
+				if onChange != nil {
+					onChange(iv)
+				}
 			}
 		},
 		func(v float64) {
@@ -529,11 +539,16 @@ func (s *uiSlider) LayoutFloat(
 	if s.dragging {
 		displayVal = snap(s.dragValue)
 	}
-	return s.layoutSlider(gtx, th, displayVal, minVal, maxVal, pillText, pillMinDp, enabled,
+	return s.layoutSlider(gtx, th, displayVal, minVal, maxVal, snap,
+		func(float64) string { return pillText },
+		pillMinDp, enabled,
 		func(v float64) {
 			sv := snap(v)
-			if onChange != nil && math.Abs(sv-cur) > 1e-6 {
-				onChange(sv)
+			if math.Abs(sv-cur) > 1e-6 {
+				cur = sv
+				if onChange != nil {
+					onChange(sv)
+				}
 			}
 		},
 		func(v float64) {
@@ -549,18 +564,22 @@ func (s *uiSlider) layoutSlider(
 	gtx layout.Context,
 	th *material.Theme,
 	value, minVal, maxVal float64,
-	pillText string,
+	snap func(float64) float64,
+	pillText func(float64) string,
 	pillMinDp unit.Dp,
 	enabled bool,
 	onChange func(float64),
 	onCommit func(float64),
 ) layout.Dimensions {
+	drawVal := value
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(8)}.Layout(gtx,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return s.layoutTrack(gtx, value, minVal, maxVal, enabled, onChange, onCommit)
+			var dims layout.Dimensions
+			dims, drawVal = s.layoutTrack(gtx, value, minVal, maxVal, snap, enabled, onChange, onCommit)
+			return dims
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layoutValuePill(gtx, th, pillText, pillMinDp, enabled)
+			return layoutValuePill(gtx, th, pillText(drawVal), pillMinDp, enabled)
 		}),
 	)
 }
@@ -568,10 +587,11 @@ func (s *uiSlider) layoutSlider(
 func (s *uiSlider) layoutTrack(
 	gtx layout.Context,
 	value, minVal, maxVal float64,
+	snap func(float64) float64,
 	enabled bool,
 	onChange func(float64),
 	onCommit func(float64),
-) layout.Dimensions {
+) (layout.Dimensions, float64) {
 	h := gtx.Dp(20)
 	w := gtx.Constraints.Max.X
 	if w < gtx.Dp(40) {
@@ -598,6 +618,7 @@ func (s *uiSlider) layoutTrack(
 		return minVal + frac*(maxVal-minVal)
 	}
 
+	drawVal := value
 	if enabled {
 		area := clip.Rect{Max: size}.Push(gtx.Ops)
 		event.Op(gtx.Ops, &s.tag)
@@ -620,15 +641,23 @@ func (s *uiSlider) layoutTrack(
 			}
 			switch pe.Kind {
 			case pointer.Enter:
-				s.hovered = true
+				if !s.hovered {
+					s.hovered = true
+					gtx.Execute(op.InvalidateCmd{})
+				}
 			case pointer.Leave:
-				s.hovered = false
+				if s.hovered {
+					s.hovered = false
+					gtx.Execute(op.InvalidateCmd{})
+				}
 			case pointer.Press:
 				if pe.Buttons.Contain(pointer.ButtonPrimary) {
 					s.dragging = true
 					gtx.Execute(pointer.GrabCmd{Tag: &s.tag, ID: pe.PointerID})
 					v := valueAtX(pe.Position.X)
 					s.dragValue = v
+					drawVal = snap(v)
+					gtx.Execute(op.InvalidateCmd{})
 					if onChange != nil {
 						onChange(v)
 					}
@@ -637,6 +666,8 @@ func (s *uiSlider) layoutTrack(
 				if s.dragging {
 					v := valueAtX(pe.Position.X)
 					s.dragValue = v
+					drawVal = snap(v)
+					gtx.Execute(op.InvalidateCmd{})
 					if onChange != nil {
 						onChange(v)
 					}
@@ -646,6 +677,8 @@ func (s *uiSlider) layoutTrack(
 					v := valueAtX(pe.Position.X)
 					s.dragValue = v
 					s.dragging = false
+					drawVal = snap(v)
+					gtx.Execute(op.InvalidateCmd{})
 					if onChange != nil {
 						onChange(v)
 					}
@@ -657,6 +690,8 @@ func (s *uiSlider) layoutTrack(
 				if s.dragging {
 					v := s.dragValue
 					s.dragging = false
+					drawVal = snap(v)
+					gtx.Execute(op.InvalidateCmd{})
 					if onCommit != nil {
 						onCommit(v)
 					}
@@ -670,7 +705,7 @@ func (s *uiSlider) layoutTrack(
 
 	frac := float32(0)
 	if maxVal > minVal {
-		frac = float32((value - minVal) / (maxVal - minVal))
+		frac = float32((drawVal - minVal) / (maxVal - minVal))
 		if frac < 0 {
 			frac = 0
 		} else if frac > 1 {
@@ -702,7 +737,7 @@ func (s *uiSlider) layoutTrack(
 	if s.hovered || s.dragging {
 		drawStrokeCircle(gtx.Ops, f32.Pt(thumbX, cy), thumbR, float32(gtx.Dp(1.5)), fillCol)
 	}
-	return layout.Dimensions{Size: size}
+	return layout.Dimensions{Size: size}, drawVal
 }
 
 func layoutValuePill(gtx layout.Context, th *material.Theme, textStr string, minWidthDp unit.Dp, enabled bool) layout.Dimensions {
@@ -914,9 +949,13 @@ func (d *uiDropdown) Layout(
 			if overlays != nil && overlays.activeMenu == d {
 				overlays.activeMenu = nil
 			}
-			if onChange != nil && opt.Value != currentValue {
-				onChange(opt.Value)
+			if opt.Value != currentValue {
+				currentValue = opt.Value
+				if onChange != nil {
+					onChange(opt.Value)
+				}
 			}
+			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
 	if d.dismissBtn.Clicked(gtx) {
@@ -924,6 +963,7 @@ func (d *uiDropdown) Layout(
 		if overlays != nil && overlays.activeMenu == d {
 			overlays.activeMenu = nil
 		}
+		gtx.Execute(op.InvalidateCmd{})
 	}
 
 	// Drain Clicked BEFORE btn.Layout, which consumes pending clicks.
@@ -995,6 +1035,7 @@ func (d *uiDropdown) Layout(
 			if overlays != nil && overlays.activeMenu == d {
 				overlays.activeMenu = nil
 			}
+			gtx.Execute(op.InvalidateCmd{})
 		} else {
 			d.open = true
 			d.needsAnchor = true
