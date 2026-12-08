@@ -492,6 +492,9 @@ func (a *App) DetectCorners(req CornerDetectRequest) (*ProcessResult, error) {
 
 	b := source.Bounds()
 	imgW, imgH := b.Dx(), b.Dy()
+	if imgW <= 0 || imgH <= 0 {
+		return nil, errors.New("DetectCorners: empty image")
+	}
 
 	// Downsample to max ~1500px on longest side for fast detection
 	const maxDetectDim = 1500
@@ -503,8 +506,8 @@ func (a *App) DetectCorners(req CornerDetectRequest) (*ProcessResult, error) {
 		} else {
 			scaleFactor = float64(maxDetectDim) / float64(imgH)
 		}
-		workW = int(float64(imgW) * scaleFactor)
-		workH = int(float64(imgH) * scaleFactor)
+		workW = max(1, int(float64(imgW)*scaleFactor))
+		workH = max(1, int(float64(imgH)*scaleFactor))
 	}
 	a.logf("DetectCorners: image %dx%d, working at %dx%d (scale=%.3f)", imgW, imgH, workW, workH, scaleFactor)
 
@@ -780,8 +783,8 @@ func (a *App) DetectCorners(req CornerDetectRequest) (*ProcessResult, error) {
 	var fullCorners []image.Point
 	for _, c := range uniq {
 		fullCorners = append(fullCorners, image.Pt(
-			int(float64(c.X)/scaleFactor),
-			int(float64(c.Y)/scaleFactor),
+			clamp(int(float64(c.X)/scaleFactor), 0, imgW-1),
+			clamp(int(float64(c.Y)/scaleFactor), 0, imgH-1),
 		))
 	}
 	return a.finishCornerDetection(ctx, generation, source, fullCorners)

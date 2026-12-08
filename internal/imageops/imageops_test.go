@@ -559,6 +559,37 @@ func TestApplyCircularMask_Dimensions(t *testing.T) {
 	}
 }
 
+func TestCircularMaskAlphaOverlappingOuterAndCutoutFeather(t *testing.T) {
+	// Case 1: outer feather reaches inside center cutout (innerR=50 < cutoutR=60).
+	m1 := NewCircularMask(150, 100, 60)
+	for d := 0.0; d <= 60.0; d += 5.0 {
+		if got := m1.Alpha(d * d); got != 0 {
+			t.Fatalf("m1.Alpha(d=%.1f) = %v, want 0 strictly inside center cutout", d, got)
+		}
+	}
+	// Smoothly rises after cutoutR then falls back to 0 at outerR, never jumping.
+	if got := m1.Alpha(150 * 150); got != 0 {
+		t.Fatalf("m1.Alpha(outerR) = %v, want 0", got)
+	}
+
+	// Case 2: cutout feather and outer feather overlap (cutoutR=100, innerR=140, cutoutFeatherR=160).
+	m2 := NewCircularMask(200, 60, 100)
+	prev := m2.Alpha(100 * 100)
+	if prev != 0 {
+		t.Fatalf("m2.Alpha(cutoutR) = %v, want 0", prev)
+	}
+	for d := 101; d <= 200; d++ {
+		cur := m2.Alpha(float64(d * d))
+		if cur < 0 || cur > 1 {
+			t.Fatalf("m2.Alpha(%d) = %v out of [0,1]", d, cur)
+		}
+		if math.Abs(cur-prev) > 0.05 {
+			t.Fatalf("discontinuity in m2.Alpha between d=%d (%v) and d=%d (%v)", d-1, prev, d, cur)
+		}
+		prev = cur
+	}
+}
+
 // ---- DrawFilledCircle ----
 
 func TestDrawFilledCircle_CenterColoured(t *testing.T) {
@@ -808,4 +839,49 @@ func TestImageOpsNonZeroRectOriginSafety(t *testing.T) {
 	}
 	assertGrayMatch("StretchGrayPercentiles", StretchGrayPercentiles(graySub, 0.05, 0.95), StretchGrayPercentiles(grayTight, 0.05, 0.95))
 	assertGrayMatch("ApplyCLAHE", ApplyCLAHE(graySub, 2.0, 8), ApplyCLAHE(grayTight, 2.0, 8))
+}
+
+func TestPerspectiveTransformClampsOOBWithoutSawtoothAndHandles1pxSource(t *testing.T) {
+	// 1. OOB clamping must replicate edge pixels cleanly without repeating 1px sawtooth blends.
+	src := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		src.SetNRGBA(0, y, color.NRGBA{R: 10, G: 0, B: 0, A: 255})
+		src.SetNRGBA(1, y, color.NRGBA{R: 100, G: 0, B: 0, A: 255})
+		src.SetNRGBA(2, y, color.NRGBA{R: 180, G: 0, B: 0, A: 255})
+		src.SetNRGBA(3, y, color.NRGBA{R: 250, G: 0, B: 0, A: 255})
+	}
+	// Map dst [0..12] x [0..4] onto src [-4..8] x [0..4] so left margin is sx < 0 and right margin is sx >= 3.
+	srcPts := [4]image.Point{{-4, 0}, {8, 0}, {8, 4}, {-4, 4}}
+	dstPts := [4]image.Point{{0, 0}, {12, 0}, {12, 4}, {0, 4}}
+	dst := PerspectiveTransform(src, srcPts, dstPts, 12, 4)
+
+	for x := 0; x < 4; x++ {
+		if got := dst.NRGBAAt(x, 2).R; got != 10 {
+			t.Fatalf("left OOB pixel x=%d got R=%d, want constant edge 10 (sawtooth artifact)", x, got)
+		}
+	}
+	for x := 8; x < 12; x++ {
+		if got := dst.NRGBAAt(x, 2).R; got != 250 {
+			t.Fatalf("right OOB pixel x=%d got R=%d, want constant edge 250 (sawtooth/mis-sampled rightmost column)", x, got)
+		}
+	}
+
+	// 2. 1px-wide and 1px-tall sources must not panic.
+	oneCol := image.NewNRGBA(image.Rect(0, 0, 1, 5))
+	for y := 0; y < 5; y++ {
+		oneCol.SetNRGBA(0, y, color.NRGBA{R: 77, G: 88, B: 99, A: 255})
+	}
+	outCol := PerspectiveTransform(oneCol, [4]image.Point{{0, 0}, {1, 0}, {1, 5}, {0, 5}}, [4]image.Point{{0, 0}, {4, 0}, {4, 5}, {0, 5}}, 4, 5)
+	if got := outCol.NRGBAAt(2, 2); got != (color.NRGBA{R: 77, G: 88, B: 99, A: 255}) {
+		t.Fatalf("1px-wide warp got %v, want {77 88 99 255}", got)
+	}
+
+	oneRow := image.NewNRGBA(image.Rect(0, 0, 5, 1))
+	for x := 0; x < 5; x++ {
+		oneRow.SetNRGBA(x, 0, color.NRGBA{R: 11, G: 22, B: 33, A: 255})
+	}
+	outRow := PerspectiveTransform(oneRow, [4]image.Point{{0, 0}, {5, 0}, {5, 1}, {0, 1}}, [4]image.Point{{0, 0}, {5, 0}, {5, 4}, {0, 4}}, 5, 4)
+	if got := outRow.NRGBAAt(2, 2); got != (color.NRGBA{R: 11, G: 22, B: 33, A: 255}) {
+		t.Fatalf("1px-tall warp got %v, want {11 22 33 255}", got)
+	}
 }

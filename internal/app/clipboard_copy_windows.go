@@ -52,9 +52,10 @@ var (
 	procEmptyClipboard        = clipboardUser32.NewProc("EmptyClipboard")
 	procSetClipboardData      = clipboardUser32.NewProc("SetClipboardData")
 	procClipboardGlobalAlloc  = clipboardKernel32.NewProc("GlobalAlloc")
-	procClipboardGlobalLock   = clipboardKernel32.NewProc("GlobalLock")
-	procClipboardGlobalUnlock = clipboardKernel32.NewProc("GlobalUnlock")
-	procClipboardGlobalFree   = clipboardKernel32.NewProc("GlobalFree")
+	procClipboardGlobalLock    = clipboardKernel32.NewProc("GlobalLock")
+	procClipboardGlobalUnlock  = clipboardKernel32.NewProc("GlobalUnlock")
+	procClipboardGlobalFree    = clipboardKernel32.NewProc("GlobalFree")
+	procClipboardRtlMoveMemory = clipboardKernel32.NewProc("RtlMoveMemory")
 )
 
 func openWindowsClipboard() error {
@@ -151,6 +152,11 @@ func copyImageRegionToClipboard(src *image.NRGBA, rect image.Rectangle) error {
 	}
 	defer procCloseClipboard.Call()
 
+	pixels := make([]byte, size)
+	if err := writeClipboardDIBV5(pixels, src, rect); err != nil {
+		return err
+	}
+
 	hMem, _, callErr := procClipboardGlobalAlloc.Call(globalMemoryMoveable, uintptr(size))
 	if hMem == 0 {
 		return fmt.Errorf("allocate clipboard bitmap: %v", callErr)
@@ -166,11 +172,8 @@ func copyImageRegionToClipboard(src *image.NRGBA, rect image.Rectangle) error {
 	if ptr == 0 {
 		return fmt.Errorf("lock clipboard bitmap: %v", callErr)
 	}
-	pixels := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), size)
-	if err := writeClipboardDIBV5(pixels, src, rect); err != nil {
-		procClipboardGlobalUnlock.Call(hMem)
-		return err
-	}
+	procClipboardRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&pixels[0])), uintptr(size))
+	runtime.KeepAlive(pixels)
 	procClipboardGlobalUnlock.Call(hMem)
 
 	if emptied, _, callErr := procEmptyClipboard.Call(); emptied == 0 {

@@ -324,6 +324,11 @@ func PerspectiveTransform(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW,
 
 	dst := image.NewNRGBA(image.Rect(0, 0, outW, outH))
 	sb := src.Bounds()
+	if sb.Empty() || outW <= 0 || outH <= 0 {
+		return dst
+	}
+	minX, maxX := float64(sb.Min.X), float64(sb.Max.X-1)
+	minY, maxY := float64(sb.Min.Y), float64(sb.Max.Y-1)
 
 	nCPU := goruntime.NumCPU()
 	parallel.For(outH, nCPU, func(start, end int) {
@@ -338,21 +343,42 @@ func PerspectiveTransform(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW,
 				sx := (Hinv[0]*dx + Hinv[1]*dy + Hinv[2]) / w
 				sy := (Hinv[3]*dx + Hinv[4]*dy + Hinv[5]) / w
 
+				// Clamp coordinates before taking floor and bilinear weights so
+				// out-of-bounds pixels replicate edge pixels cleanly and 1px
+				// wide/tall sources never panic.
+				if sx < minX {
+					sx = minX
+				} else if sx > maxX {
+					sx = maxX
+				}
+				if sy < minY {
+					sy = minY
+				} else if sy > maxY {
+					sy = maxY
+				}
+
 				ix0 := int(math.Floor(sx))
 				iy0 := int(math.Floor(sy))
 				ffx := sx - float64(ix0)
 				ffy := sy - float64(iy0)
+				ix1 := ix0 + 1
+				if ix1 >= sb.Max.X {
+					ix1 = sb.Max.X - 1
+				}
+				iy1 := iy0 + 1
+				if iy1 >= sb.Max.Y {
+					iy1 = sb.Max.Y - 1
+				}
 
-				// Clamp coordinates to valid range to avoid transparent pixels at edges
-				ix0c := clamp(ix0, sb.Min.X, sb.Max.X-2)
-				iy0c := clamp(iy0, sb.Min.Y, sb.Max.Y-2)
-				si := (iy0c-src.Rect.Min.Y)*src.Stride + (ix0c-src.Rect.Min.X)*4
-				siBottom := si + src.Stride
+				si00 := (iy0-src.Rect.Min.Y)*src.Stride + (ix0-src.Rect.Min.X)*4
+				si10 := (iy0-src.Rect.Min.Y)*src.Stride + (ix1-src.Rect.Min.X)*4
+				si01 := (iy1-src.Rect.Min.Y)*src.Stride + (ix0-src.Rect.Min.X)*4
+				si11 := (iy1-src.Rect.Min.Y)*src.Stride + (ix1-src.Rect.Min.X)*4
 				di := dstRow + x*4
 				for channel := 0; channel < 4; channel++ {
 					dst.Pix[di+channel] = raster.ClampByte(int(geometry.Bilinear(
-						float64(src.Pix[si+channel]), float64(src.Pix[si+4+channel]),
-						float64(src.Pix[siBottom+channel]), float64(src.Pix[siBottom+4+channel]),
+						float64(src.Pix[si00+channel]), float64(src.Pix[si10+channel]),
+						float64(src.Pix[si01+channel]), float64(src.Pix[si11+channel]),
 						ffx, ffy,
 					)))
 				}
@@ -627,25 +653,25 @@ func NewCircularMask(radius, featherSize, centerCutoutRadius int) CircularMask {
 // Alpha returns the content weight (1 = image, 0 = background) at squared
 // distance d2 from the disc centre.
 func (m CircularMask) Alpha(d2 float64) float64 {
-	switch {
-	case d2 >= m.outerR2:
+	if d2 >= m.outerR2 {
 		return 0
-	case d2 > m.innerR2:
-		// Outer feather: 1 → 0
-		t := (math.Sqrt(d2) - m.innerR) / m.outerFeather
-		return 0.5 * (1 + math.Cos(t*math.Pi))
-	case m.cutoutR <= 0:
-		return 1
-	case d2 <= m.cutoutR2:
+	}
+	if m.cutoutR > 0 && d2 <= m.cutoutR2 {
 		// Inside cutout hard core — bg.
 		return 0
-	case d2 < m.cutoutFeatherR2:
+	}
+	alpha := 1.0
+	if d2 > m.innerR2 {
+		// Outer feather: 1 → 0 as d goes from innerR to outerR.
+		t := (math.Sqrt(d2) - m.innerR) / m.outerFeather
+		alpha *= 0.5 * (1 + math.Cos(t*math.Pi))
+	}
+	if m.cutoutR > 0 && d2 < m.cutoutFeatherR2 {
 		// Cutout feather: 0 → 1 as d goes from cutoutR to cutoutFeatherR.
 		t := (math.Sqrt(d2) - m.cutoutR) / m.feat
-		return 0.5 * (1 - math.Cos(t*math.Pi))
-	default:
-		return 1
+		alpha *= 0.5 * (1 - math.Cos(t*math.Pi))
 	}
+	return alpha
 }
 
 // ApplyCircularMask masks the image to a disc with a smooth feathered edge.

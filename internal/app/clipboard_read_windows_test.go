@@ -3,10 +3,13 @@
 package app
 
 import (
+	"bytes"
 	"encoding/binary"
 	"image"
 	"image/color"
+	"runtime"
 	"testing"
+	"unsafe"
 )
 
 func TestDecodeClipboardDIBV5RoundTrip(t *testing.T) {
@@ -60,5 +63,30 @@ func TestDecodeClipboardDIB24TopDown(t *testing.T) {
 		if actual := got.NRGBAAt(x, y); actual != expected {
 			t.Fatalf("pixel (%d,%d) = %v, want %v", x, y, actual, expected)
 		}
+	}
+}
+
+func TestClipboardGlobalRtlMoveMemoryCopy(t *testing.T) {
+	want := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	hMem, _, callErr := procClipboardGlobalAlloc.Call(globalMemoryMoveable, uintptr(len(want)))
+	if hMem == 0 {
+		t.Fatalf("GlobalAlloc failed: %v", callErr)
+	}
+	defer procClipboardGlobalFree.Call(hMem)
+
+	ptr, _, callErr := procClipboardGlobalLock.Call(hMem)
+	if ptr == 0 {
+		t.Fatalf("GlobalLock failed: %v", callErr)
+	}
+	procClipboardRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&want[0])), uintptr(len(want)))
+	runtime.KeepAlive(want)
+
+	got := make([]byte, len(want))
+	procClipboardRtlMoveMemory.Call(uintptr(unsafe.Pointer(&got[0])), ptr, uintptr(len(want)))
+	runtime.KeepAlive(got)
+	procClipboardGlobalUnlock.Call(hMem)
+
+	if !bytes.Equal(got, want) {
+		t.Fatalf("RtlMoveMemory round-trip got %v, want %v", got, want)
 	}
 }

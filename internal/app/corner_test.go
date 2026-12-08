@@ -609,3 +609,34 @@ func TestSkipCrop_Message(t *testing.T) {
 		t.Fatalf("unexpected message: %q", res.Message)
 	}
 }
+
+func TestDetectCorners_ExtremeStripAspectRatioDoesNotPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w, h int
+	}{
+		{name: "wide_strip_1600x1", w: 1600, h: 1},
+		{name: "tall_strip_1x1600", w: 1, h: 1600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(tc.w, tc.h)
+			a.imageLoaded = true
+			res, err := a.DetectCorners(CornerDetectRequest{
+				MaxCorners:   100,
+				QualityLevel: 1,
+				MinDistance:  10,
+			})
+			if err != nil {
+				t.Fatalf("DetectCorners(%dx%d) returned error: %v", tc.w, tc.h, err)
+			}
+			if res == nil || res.Width != tc.w || res.Height != tc.h {
+				t.Fatalf("unexpected result %+v", res)
+			}
+			for _, pt := range res.Corners {
+				if pt.X < 0 || pt.X >= tc.w || pt.Y < 0 || pt.Y >= tc.h {
+					t.Fatalf("corner %v out of bounds %dx%d", pt, tc.w, tc.h)
+				}
+			}
+		})
+	}
+}

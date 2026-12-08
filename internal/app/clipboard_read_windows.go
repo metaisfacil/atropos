@@ -61,7 +61,10 @@ func clipboardGlobalBytes(format uintptr) ([]byte, error) {
 		return nil, fmt.Errorf("lock clipboard data: %v", callErr)
 	}
 	defer procClipboardGlobalUnlock.Call(handle)
-	return unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(size)), nil
+	buf := make([]byte, int(size))
+	procClipboardRtlMoveMemory.Call(uintptr(unsafe.Pointer(&buf[0])), ptr, size)
+	runtime.KeepAlive(buf)
+	return buf, nil
 }
 
 func readImageFromClipboard() (*image.NRGBA, string, error) {

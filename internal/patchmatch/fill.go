@@ -367,7 +367,21 @@ func patchMatchFillLocal(ctx context.Context, source *image.NRGBA, targetMask *i
 	if parent == nil {
 		return cloneNRGBA(source), nil
 	}
-	return parent.working, nil
+	// Restore unmasked pixels verbatim from source so the opaque synthesis seed
+	// never destroys the original alpha channel outside the mask.
+	out := parent.working
+	sb, ob, mb := source.Bounds(), out.Bounds(), targetMask.Bounds()
+	for y := 0; y < h; y++ {
+		srcRow := source.PixOffset(sb.Min.X, sb.Min.Y+y)
+		dstRow := out.PixOffset(ob.Min.X, ob.Min.Y+y)
+		maskRow := targetMask.PixOffset(mb.Min.X, mb.Min.Y+y)
+		for x := 0; x < w; x++ {
+			if targetMask.Pix[maskRow+x] == 0 {
+				copy(out.Pix[dstRow+x*4:dstRow+x*4+4], source.Pix[srcRow+x*4:srcRow+x*4+4])
+			}
+		}
+	}
+	return out, nil
 }
 
 // synthesisPyramid builds the coarse-to-fine levels: scales step by 0.7 from
