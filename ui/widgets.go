@@ -912,6 +912,14 @@ type uiDropdown struct {
 	triggerH     int
 }
 
+func (d *uiDropdown) close(overlays *overlayManager) {
+	d.open = false
+	d.needsAnchor = false
+	if overlays != nil && overlays.activeMenu == d {
+		overlays.activeMenu = nil
+	}
+}
+
 func (d *uiDropdown) Layout(
 	gtx layout.Context,
 	th *material.Theme,
@@ -925,7 +933,7 @@ func (d *uiDropdown) Layout(
 		d.optBtns = make([]widget.Clickable, len(options))
 	}
 	if !enabled {
-		d.open = false
+		d.close(overlays)
 		gtx = gtx.Disabled()
 	}
 

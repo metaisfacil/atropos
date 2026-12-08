@@ -1052,12 +1052,14 @@ func (e *EditorUI) layoutSAM3SidebarList(gtx layout.Context) layout.Dimensions {
 			)
 		}),
 	}
+	sidebarHovered := false
 	for i, obj := range e.sam3Objects {
 		i, obj := i, obj
 		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			clk := &e.sam3ListBtns[i]
 			hovered := clk.Hovered()
 			if hovered {
+				sidebarHovered = true
 				e.sam3HoverIdx = i
 			}
 			col := sam3ColorFor(i)
@@ -1115,7 +1117,14 @@ func (e *EditorUI) layoutSAM3SidebarList(gtx layout.Context) layout.Dimensions {
 			})
 		}))
 	}
-	return layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(5)}.Layout(gtx, rows...)
+	dims := layout.Flex{Axis: layout.Vertical, Gap: gtx.Dp(5)}.Layout(gtx, rows...)
+	if sidebarHovered {
+		e.sam3SidebarHovered = true
+	} else if e.sam3SidebarHovered {
+		e.sam3SidebarHovered = false
+		e.sam3HoverIdx = -1
+	}
+	return dims
 }
 
 // layoutSAM3PickerModal prompts the user to choose one object when SAM3
@@ -1123,6 +1132,7 @@ func (e *EditorUI) layoutSAM3SidebarList(gtx layout.Context) layout.Dimensions {
 func (e *EditorUI) layoutSAM3PickerModal(gtx layout.Context) {
 	if !e.sam3PickerOpen || len(e.sam3Objects) == 0 {
 		e.sam3PickerOpen = false
+		e.sam3HoverIdx = -1
 		return
 	}
 	e.ensureSAM3WidgetSlices(len(e.sam3Objects))
@@ -1130,6 +1140,7 @@ func (e *EditorUI) layoutSAM3PickerModal(gtx layout.Context) {
 
 	if e.btnSAM3PickerClose.Clicked(gtx) {
 		e.sam3PickerOpen = false
+		e.sam3HoverIdx = -1
 		return
 	}
 	for i := range e.sam3Objects {
@@ -1141,6 +1152,7 @@ func (e *EditorUI) layoutSAM3PickerModal(gtx layout.Context) {
 
 	layoutCenteredModal(gtx, &e.sam3PickerModalTags, colBackdropDark, unit.Dp(660), unit.Dp(560), func() {
 		e.sam3PickerOpen = false
+		e.sam3HoverIdx = -1
 	}, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			cols := 3

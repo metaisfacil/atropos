@@ -251,10 +251,10 @@ func (c *calibrationModalState) handleAddScans(e *EditorUI) {
 	e.runBackend(func() {
 		paths, err := e.app.CalibrationOpenFilesDialog()
 		e.postUI(func() {
-			c.openingDialog = false
 			if gen != c.loadGen || !e.calibrationOpen {
 				return
 			}
+			c.openingDialog = false
 			if err != nil {
 				e.showError(err)
 				return
@@ -363,7 +363,9 @@ func (c *calibrationModalState) layout(gtx layout.Context, e *EditorUI) {
 
 	if c.btnClose.Clicked(gtx) {
 		c.requestClose()
-		return
+		if !e.calibrationOpen {
+			return
+		}
 	}
 	if c.btnAddScans.Clicked(gtx) && !c.isBusy() {
 		c.handleAddScans(e)

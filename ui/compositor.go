@@ -76,6 +76,9 @@ func (c *compositorModalState) ensureInit() {
 	if c.orientation == "" {
 		c.orientation = "ltr"
 	}
+	if c.activeLayer < 1 {
+		c.activeLayer = 1
+	}
 	if c.brushPct <= 0 {
 		c.brushPct = 2.5
 	}
@@ -90,6 +93,15 @@ func (c *compositorModalState) ensureInit() {
 
 func (c *compositorModalState) isBusy() bool {
 	return c.busy || c.openingDialog
+}
+
+func (c *compositorModalState) close(e *EditorUI) {
+	e.compositorOpen = false
+	c.ddOrientation.close(e.overlays)
+	c.ddLayer.close(e.overlays)
+	c.maskStroke = nil
+	c.maskDragging = false
+	c.panDrag = nil
 }
 
 func (c *compositorModalState) open(e *EditorUI) {
@@ -179,6 +191,7 @@ func (c *compositorModalState) clearResult() {
 	c.previewURL = ""
 	c.previewDims = image.Point{}
 	c.alignedLayers = 0
+	c.activeLayer = 1
 	c.rotationSteps = 0
 	c.clearRotatedCache()
 	c.maskStroke = nil
@@ -517,7 +530,7 @@ func (c *compositorModalState) handleLoadOutput(e *EditorUI) {
 					e.showError(err)
 					return
 				}
-				e.compositorOpen = false
+				c.close(e)
 				c.clearRotatedCache()
 				e.applyLoadedImageInfo(info, gen)
 			})
@@ -619,7 +632,7 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 
 	modalBusy := c.isBusy()
 	if c.btnClose.Clicked(gtx) && !modalBusy {
-		e.compositorOpen = false
+		c.close(e)
 		return
 	}
 	if c.btnAddImages.Clicked(gtx) && !modalBusy {
@@ -689,7 +702,9 @@ func (c *compositorModalState) layout(gtx layout.Context, e *EditorUI) {
 	}
 	if c.btnLoadOutput.Clicked(gtx) && !modalBusy {
 		c.handleLoadOutput(e)
-		return
+		if !e.compositorOpen {
+			return
+		}
 	}
 
 	// Process per-item list button events before layout
@@ -1059,6 +1074,11 @@ func (c *compositorModalState) layoutOverlayPreviewPane(gtx layout.Context, e *E
 	}
 	if len(layerOpts) == 0 {
 		layerOpts = []uiSelectOption{{Value: "1", Label: "Scan 2"}}
+	}
+	if c.activeLayer < 1 {
+		c.activeLayer = 1
+	} else if len(c.paths) > 1 && c.activeLayer >= len(c.paths) {
+		c.activeLayer = len(c.paths) - 1
 	}
 	busy := c.isBusy()
 

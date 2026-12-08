@@ -201,8 +201,9 @@ type EditorUI struct {
 	sam3Objects       []SAM3Object
 	sam3Thumbs       []paint.ImageOp
 	sam3Entry        *sam3EntryCache
-	sam3HoverIdx     int
-	sam3MouseDownIdx int
+	sam3HoverIdx       int
+	sam3SidebarHovered bool
+	sam3MouseDownIdx   int
 	sam3PickerOpen   bool
 	sam3PickerFocus  int
 
@@ -461,10 +462,12 @@ func (e *EditorUI) RunWindowLoop() error {
 		case app.DestroyEvent:
 			return ev.Err
 		case *app.ClosingEvent:
-			if !e.allowClose && (e.unsavedChanges || e.savingImage || e.openingSaveDialog) {
+			if !e.allowClose && (e.unsavedChanges || e.savingImage || e.openingSaveDialog || e.touchupPending) {
 				ev.Abort()
 				e.handleCloseRequest()
 			}
+		case app.ConfigEvent:
+			e.handleWindowConfigEvent(ev.Config.Focused)
 		case app.ViewEvent:
 			e.handlePlatformViewEvent(ev)
 		case app.FrameEvent:
@@ -472,6 +475,16 @@ func (e *EditorUI) RunWindowLoop() error {
 			e.layoutRoot(gtx)
 			ev.Frame(gtx.Ops)
 		}
+	}
+}
+
+// handleWindowConfigEvent resets held-key pan state when the window loses focus
+// (e.g. Alt-Tab or native file dialog while holding Space).
+func (e *EditorUI) handleWindowConfigEvent(focused bool) {
+	if !focused {
+		e.spaceDown = false
+		e.spacePanMode = false
+		e.panDrag = nil
 	}
 }
 
@@ -821,6 +834,7 @@ func (e *EditorUI) beginTransition() uint64 {
 	e.sam3Progress = SAM3Progress{}
 	e.sam3PickerOpen = false
 	e.sam3HoverIdx = -1
+	e.sam3SidebarHovered = false
 	e.sam3MouseDownIdx = -1
 	e.touchupPending = false
 	e.descreenPending = false
@@ -878,6 +892,7 @@ func (e *EditorUI) resetImageState(clearCornerCache bool) {
 	e.sam3Objects = nil
 	e.sam3Thumbs = nil
 	e.sam3HoverIdx = -1
+	e.sam3SidebarHovered = false
 	e.sam3MouseDownIdx = -1
 	e.sam3PickerOpen = false
 	e.sam3PickerFocus = 0
@@ -1837,7 +1852,7 @@ func (e *EditorUI) handleNormalCrop() {
 				e.showError(err)
 				return
 			}
-			e.normalRect = nil
+			e.clearGeometrySelections()
 			e.canRecrop = true
 			e.blackPoint = 0
 			e.whitePoint = 255
@@ -2665,10 +2680,12 @@ func (e *EditorUI) onTouchupDone(ev touchUpDoneEvent) {
 	e.touchupPending = false
 	e.touchupStrokes = nil
 	if ev.Cancelled {
+		e.postSaveAfterSave = nil
 		e.showStatus("")
 		return
 	}
 	if ev.Error != "" {
+		e.postSaveAfterSave = nil
 		e.showErrorMsg(ev.Error)
 		return
 	}
@@ -2710,6 +2727,10 @@ func (e *EditorUI) handleSaveImage(afterSave func()) {
 		e.postSaveAfterSave = afterSave
 	}
 	if e.savingImage || e.openingSaveDialog {
+		return
+	}
+	if e.touchupPending {
+		e.showStatus("Waiting for touch-up to finish before saving…")
 		return
 	}
 	gen := e.transitionGen
@@ -2800,7 +2821,7 @@ func (e *EditorUI) handleCloseRequest() {
 		e.showStatus("Save in progress…")
 		return
 	}
-	if !e.unsavedChanges {
+	if !e.unsavedChanges && !e.touchupPending {
 		e.allowClose = true
 		if e.win != nil {
 			e.win.Perform(system.ActionClose)

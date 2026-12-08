@@ -270,6 +270,19 @@ func buildDiscShiftLiveLayer(geo DiscShiftPreview, src *image.NRGBA, info viewpo
 	if overlayRect.Empty() {
 		return nil
 	}
+	// Edge-clipped discs have MaskCenter != Pivot, so rotating orbits MaskCenter
+	// around Pivot. Pad overlayRect so translating the circularly symmetric
+	// vignette during Shift+drag still covers the entire visible stage.
+	if off := math.Hypot(geo.MaskCenterX-geo.PivotX, geo.MaskCenterY-geo.PivotY); off > 0.5 {
+		padX := min(max(info.ViewportW, info.ViewportH), int(math.Ceil(2*off*scaleX))+2)
+		padY := min(max(info.ViewportW, info.ViewportH), int(math.Ceil(2*off*scaleY))+2)
+		overlayRect = image.Rect(
+			overlayRect.Min.X-padX,
+			overlayRect.Min.Y-padY,
+			overlayRect.Max.X+padX,
+			overlayRect.Max.Y+padY,
+		)
+	}
 	l := &discShiftLiveLayer{
 		geo:         geo,
 		key:         discShiftLiveKey{info: info, maxShift: maxShift},
@@ -289,6 +302,21 @@ func buildDiscShiftLiveLayer(geo DiscShiftPreview, src *image.NRGBA, info viewpo
 	return l
 }
 
+// maskCenterAt returns the mask center in result-image coordinates after
+// rotating the disc by deltaAngleDeg relative to l.geo.Rotation. For unclipped
+// discs MaskCenter == Pivot so the result is invariant; for edge-clipped discs
+// it follows the same pivot rotation as App.redrawDisc.
+func (l *discShiftLiveLayer) maskCenterAt(deltaAngleDeg float64) (float64, float64) {
+	g := l.geo
+	dx, dy := g.MaskCenterX-g.PivotX, g.MaskCenterY-g.PivotY
+	if deltaAngleDeg == 0 || (math.Abs(dx) < 1e-9 && math.Abs(dy) < 1e-9) {
+		return g.MaskCenterX, g.MaskCenterY
+	}
+	rad := deltaAngleDeg * math.Pi / 180
+	cos, sin := math.Cos(rad), math.Sin(rad)
+	return g.PivotX + dx*cos - dy*sin, g.PivotY + dx*sin + dy*cos
+}
+
 // computeOverlay renders the vignette for a total pose. With exact set,
 // feather pixels are opaque with the precise committed colour for the content
 // under them, which is only valid while content is static (after release).
@@ -297,6 +325,7 @@ func buildDiscShiftLiveLayer(geo DiscShiftPreview, src *image.NRGBA, info viewpo
 // goroutine.
 func (l *discShiftLiveLayer) computeOverlay(total discLivePose, exact bool) paint.ImageOp {
 	g := l.geo
+	g.MaskCenterX, g.MaskCenterY = l.maskCenterAt(total.angle)
 	scaleX := l.buildStageW / float64(g.Width)
 	scaleY := l.buildStageH / float64(g.Height)
 	sample := func(px, py float64) [3]float64 { return l.sampleContent(px, py, total) }
@@ -530,13 +559,17 @@ func drawDiscShiftLive(ops *op.Ops, l *discShiftLiveLayer, info viewportLayoutIn
 	cl.Pop()
 	st.Pop()
 
-	// The vignette was rendered for the stage at build time; follow any
-	// zoom/scroll that happened since.
+	// The vignette was rendered for the stage at build time (at l.base.angle);
+	// follow any zoom/scroll since and translate for edge-clipped disc rotation.
+	baseMX, baseMY := l.maskCenterAt(l.base.angle)
+	curMX, curMY := l.maskCenterAt(pose.angle)
+	maskDx := float32(curMX-baseMX) * scaleX
+	maskDy := float32(curMY-baseMY) * scaleY
 	k := float32(info.StageWidth / l.buildStageW)
 	overlayAff := f32.AffineId().
 		Offset(f32.Pt(float32(float64(l.overlayRect.Min.X)-l.buildStageX), float32(float64(l.overlayRect.Min.Y)-l.buildStageY))).
 		Scale(f32.Point{}, f32.Pt(k, k)).
-		Offset(f32.Pt(float32(info.StageX), float32(info.StageY)))
+		Offset(f32.Pt(float32(info.StageX)+maskDx, float32(info.StageY)+maskDy))
 	st = op.Affine(overlayAff).Push(ops)
 	cl = clip.Rect(image.Rectangle{Max: l.overlayRect.Size()}).Push(ops)
 	l.overlay.Add(ops)

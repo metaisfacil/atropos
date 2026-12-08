@@ -433,7 +433,9 @@ func (e *EditorUI) layoutResizeModal(gtx layout.Context) {
 	}
 	if r.btnApply.Clicked(gtx) {
 		r.tryApply(e)
-		return
+		if !e.resizeOpen {
+			return
+		}
 	}
 	if r.chkLock.Clicked(gtx) {
 		r.aspectLock = !r.aspectLock

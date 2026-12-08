@@ -107,6 +107,7 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 		switch ke.Name {
 		case key.NameEscape:
 			e.sam3PickerOpen = false
+			e.sam3HoverIdx = -1
 		case key.NameReturn, key.NameEnter:
 			if n > 0 {
 				idx := clamp(e.sam3PickerFocus, 0, n-1)
@@ -150,7 +151,7 @@ func (e *EditorUI) handleModalShortcut(ke key.Event) {
 	}
 	if e.compositorOpen {
 		if ke.Name == key.NameEscape && !e.compositorState.isBusy() {
-			e.compositorOpen = false
+			e.compositorState.close(e)
 		}
 		return
 	}

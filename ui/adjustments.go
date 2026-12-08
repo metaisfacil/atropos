@@ -84,7 +84,8 @@ func (e *EditorUI) layoutAdjustmentsAccordion(gtx layout.Context, maxH int) layo
 
 func (e *EditorUI) layoutAdjustmentsBody(gtx layout.Context) layout.Dimensions {
 	busy := e.isBusy()
-	postReady := e.imageLoaded && e.postCropAvailable() && !busy
+	postAvail := e.imageLoaded && e.postCropAvailable()
+	postReady := postAvail && !busy
 
 	if e.btnResize.Clicked(gtx) && postReady {
 		e.resizeState.open(e)
@@ -188,7 +189,7 @@ func (e *EditorUI) layoutAdjustmentsBody(gtx layout.Context) layout.Dimensions {
 		}))
 	}
 
-	if postReady && e.useDustRemovalTool {
+	if postAvail && e.useDustRemovalTool {
 		applyDustLabel := "Apply"
 		if e.dustRemovalPending {
 			applyDustLabel = "Removing dust…"
@@ -215,9 +216,11 @@ func (e *EditorUI) layoutAdjustmentsBody(gtx layout.Context) layout.Dimensions {
 				)
 			})
 		}))
+	} else {
+		e.ddDustLevel.close(e.overlays)
 	}
 
-	if postReady && e.useDescreenTool {
+	if postAvail && e.useDescreenTool {
 		applyDescreenLabel := "Apply descreen"
 		if e.descreenPending {
 			applyDescreenLabel = "Descreening…"
@@ -269,7 +272,7 @@ func (e *EditorUI) layoutAdjustmentsBody(gtx layout.Context) layout.Dimensions {
 		}))
 	}
 
-	if postReady && e.useTouchupTool {
+	if postAvail && e.useTouchupTool {
 		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return e.layoutLabeledSlider(gtx, "Brush Radius", "sld_touchup_radius",
 				"Brush size in pixels (Right-drag horizontally on canvas to resize)",
