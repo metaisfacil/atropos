@@ -353,3 +353,68 @@ func TestInvalidateDiscShiftLiveAndResizedMaxShift(t *testing.T) {
 	}
 	_ = resizedInfo
 }
+
+func TestDiscLiveForeignEditDuringZeroDeltaOrCancelledDragClearsLayer(t *testing.T) {
+	e := newTestEditorUI(t)
+	e.mode, e.discActive, e.imageLoaded = "disc", true, true
+	e.mainViewport.PresentedSource = "/p/0"
+
+	l := &discShiftLiveLayer{
+		showing:     true,
+		dragging:    true,
+		validSource: "/p/0",
+		own:         map[string]bool{"/p/0": true},
+	}
+	e.discShiftLive = l
+
+	// Foreign edit lands and presents while drag is active.
+	e.mainViewport.PresentedSource = "/p/A"
+	e.onDiscShiftPresented("/p/A")
+	if !l.stale {
+		t.Fatal("expected foreign presentation during drag to mark layer stale")
+	}
+
+	// Zero-delta release must clear the stale live layer rather than leaving it frozen on screen.
+	e.releaseDiscLiveGesture(discLivePose{})
+	if e.discShiftLive != nil {
+		t.Fatalf("expected stale live layer cleared on zero-delta release, got showing=%v stale=%v", e.discShiftLive.showing, e.discShiftLive.stale)
+	}
+
+	// Same for cancelled drag.
+	l2 := &discShiftLiveLayer{
+		showing:     true,
+		dragging:    true,
+		validSource: "/p/A",
+		own:         map[string]bool{"/p/A": true},
+	}
+	e.discShiftLive = l2
+	e.mainViewport.PresentedSource = "/p/B"
+	e.onDiscShiftPresented("/p/B")
+	e.cancelDiscLiveGesture()
+	if e.discShiftLive != nil {
+		t.Fatalf("expected stale live layer cleared on cancelled drag")
+	}
+}
+
+func TestComputeDiscShiftWhenDiameterExceedsSourceDims(t *testing.T) {
+	// Source is 100x100, discRadius is 80 (2*radius = 160 > 100).
+	// Center starts at (50, 50); dragging by -5 screen px (stageW=200, natDims=200 -> 1:1)
+	// moves desiredImgDx=+5 and must NOT collapse to (80, 80).
+	res, ok := computeDiscShift(
+		-5, 0,
+		image.Pt(100, 100),
+		80,
+		0,
+		image.Pt(50, 50),
+		image.Pt(50, 50),
+		200, 200,
+		image.Pt(200, 200),
+		0,
+	)
+	if !ok {
+		t.Fatal("expected computeDiscShift ok")
+	}
+	if res.dx != 5 || res.dy != 0 {
+		t.Fatalf("got shift (%d,%d), want (5,0) without collapsing to discRadius", res.dx, res.dy)
+	}
+}

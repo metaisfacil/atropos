@@ -61,6 +61,7 @@ type Model struct {
 	tok        *Tokenizer
 	device     string
 	deviceAtom atomic.Pointer[string]
+	usable     atomic.Bool
 
 	textCache map[string]cachedText
 }
@@ -222,6 +223,8 @@ func (m *Model) makeSessionOptions(device string) (*onnxrt.SessionOptions, error
 }
 
 func (m *Model) releaseSessionsLocked() {
+	m.usable.Store(false)
+	m.setDeviceLocked("")
 	m.clearTextCacheLocked()
 	if m.vision != nil {
 		m.vision.Release()
@@ -278,6 +281,7 @@ func (m *Model) buildSessions(device string) error {
 	m.text = txt
 	m.decoder = dec
 	m.setDeviceLocked(device)
+	m.usable.Store(true)
 	return nil
 }
 
@@ -285,6 +289,15 @@ func (m *Model) setDeviceLocked(device string) {
 	m.device = device
 	d := device
 	m.deviceAtom.Store(&d)
+}
+
+// Usable reports whether the model currently holds initialized ONNX sessions.
+// It is lock-free so status queries and eviction checks never block during Detect.
+func (m *Model) Usable() bool {
+	if m == nil {
+		return false
+	}
+	return m.usable.Load()
 }
 
 // Device returns the active execution provider ("CUDA", "DirectML", or "CPU").
@@ -333,8 +346,16 @@ func (m *Model) Detect(ctx context.Context, img *image.NRGBA, opts DetectOptions
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.vision == nil || m.text == nil || m.decoder == nil {
+	if m.closed {
 		return nil, errors.New("sam3: model is closed")
+	}
+	if m.vision == nil || m.text == nil || m.decoder == nil {
+		if m.rt == nil || m.env == nil {
+			return nil, errors.New("sam3: model is closed")
+		}
+		if rbErr := m.buildSessions("CPU"); rbErr != nil {
+			return nil, fmt.Errorf("sam3: rebuilding CPU sessions: %w", rbErr)
+		}
 	}
 
 	prompts := opts.Prompts
@@ -353,6 +374,8 @@ func (m *Model) Detect(ctx context.Context, img *image.NRGBA, opts DetectOptions
 		}
 		if rbErr := m.buildSessions("CPU"); rbErr == nil {
 			dets, err = m.detectLocked(ctx, img, prompts, conf, progress)
+		} else {
+			err = fmt.Errorf("%w (CPU fallback failed: %v)", err, rbErr)
 		}
 	}
 	if err != nil {

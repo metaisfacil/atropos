@@ -300,6 +300,11 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 
+	if ke.Name == key.NameEscape && e.mode == "sam3" && (e.sam3Detecting || e.sam3Cropping) {
+		e.cancelSAM3()
+		return
+	}
+
 	if e.anyEditorFocused || e.isBusy() {
 		return
 	}
@@ -327,8 +332,10 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 						return
 					}
 					e.syncDiscResponse(res)
-					e.invalidateDiscShiftLive()
-					e.unsavedChanges = true
+					if res != nil && (res.Changed || res.Preview != "") {
+						e.invalidateDiscShiftLive()
+						e.unsavedChanges = true
+					}
 				})
 			})
 		}
@@ -376,8 +383,10 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 						return
 					}
 					e.syncDiscResponse(res)
-					e.invalidateDiscShiftLive()
-					e.unsavedChanges = true
+					if res != nil && (res.Changed || res.Preview != "") {
+						e.invalidateDiscShiftLive()
+						e.unsavedChanges = true
+					}
 				})
 			})
 			return
@@ -397,10 +406,6 @@ func (e *EditorUI) handleEditorKeyDown(ke key.Event) {
 		return
 	}
 	if e.mode == "sam3" {
-		if ke.Name == key.NameEscape && e.sam3Detecting {
-			e.cancelSAM3()
-			return
-		}
 		if (ke.Name == key.NameReturn || ke.Name == key.NameEnter) && !e.anyEditorFocused && !e.cropSkipped && !e.canRecrop && !e.isBusy() {
 			if len(e.sam3Objects) > 1 {
 				e.sam3PickerOpen = true
@@ -538,6 +543,8 @@ func (e *EditorUI) applyOptimisticKeyboardCrop(direction string) {
 					if !e.discActive {
 						e.blackPoint = 0
 						e.whitePoint = 255
+						e.wholeBlackPoint = 0
+						e.wholeWhitePoint = 255
 					}
 				}
 				e.realImageDims = image.Pt(res.Width, res.Height)
@@ -599,6 +606,8 @@ func (e *EditorUI) applyKeyboardRotate(ccw bool) {
 				}
 				e.blackPoint = 0
 				e.whitePoint = 255
+				e.wholeBlackPoint = 0
+				e.wholeWhitePoint = 255
 			}
 			e.invalidateDiscShiftLive()
 			e.clearGeometrySelections()

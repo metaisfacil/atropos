@@ -128,6 +128,8 @@ type EditorUI struct {
 	autoContrastPend   bool
 	savingImage        bool
 	openingSaveDialog  bool
+	openingLoadDialog  bool
+	lineAddPending     bool
 	historyPending     bool
 	statusText         string
 	statusUpdatedAt    time.Time
@@ -208,6 +210,8 @@ type EditorUI struct {
 	useStretch                bool
 	blackPoint                int
 	whitePoint                int
+	wholeBlackPoint           int
+	wholeWhitePoint           int
 	discBlackPoint            int
 	discWhitePoint            int
 	adjustmentSelectionActive bool
@@ -417,6 +421,8 @@ func NewEditorUI(a Backend, win *app.Window, cfg Config) *EditorUI {
 		sam3MouseDownIdx:  -1,
 		blackPoint:        0,
 		whitePoint:        255,
+		wholeBlackPoint:   0,
+		wholeWhitePoint:   255,
 		discBlackPoint:    0,
 		discWhitePoint:    255,
 		descreenThresh:    93,
@@ -720,7 +726,9 @@ func (e *EditorUI) isBusyExcludingTouchup() bool {
 		e.autoContrastPend ||
 		e.savingImage ||
 		e.openingSaveDialog ||
+		e.openingLoadDialog ||
 		e.cornerClickPending ||
+		e.lineAddPending ||
 		e.historyPending
 }
 
@@ -820,7 +828,9 @@ func (e *EditorUI) beginTransition() uint64 {
 	e.autoContrastPend = false
 	e.savingImage = false
 	e.openingSaveDialog = false
+	e.openingLoadDialog = false
 	e.cornerClickPending = false
+	e.lineAddPending = false
 	e.historyPending = false
 	if e.app != nil {
 		e.app.CancelTouchup()
@@ -885,6 +895,8 @@ func (e *EditorUI) resetImageState(clearCornerCache bool) {
 
 	e.blackPoint = 0
 	e.whitePoint = 255
+	e.wholeBlackPoint = 0
+	e.wholeWhitePoint = 255
 	e.discBlackPoint = 0
 	e.discWhitePoint = 255
 }
@@ -895,8 +907,8 @@ func (e *EditorUI) resetLevelsSlidersForWholeImage() {
 		e.whitePoint = clamp(e.discWhitePoint, e.blackPoint+1, 255)
 		return
 	}
-	e.blackPoint = 0
-	e.whitePoint = 255
+	e.blackPoint = e.wholeBlackPoint
+	e.whitePoint = clamp(e.wholeWhitePoint, e.blackPoint+1, 255)
 }
 
 func (e *EditorUI) clearAdjustmentSelection() {
@@ -939,9 +951,15 @@ func (e *EditorUI) handleLoadImage() {
 	if e.app == nil || e.isBusy() {
 		return
 	}
+	gen := e.transitionGen
+	e.openingLoadDialog = true
 	e.runBackend(func() {
 		path, err := e.app.OpenImageDialog()
 		e.postUI(func() {
+			if e.transitionGen != gen {
+				return
+			}
+			e.openingLoadDialog = false
 			if err != nil {
 				e.showError(err)
 				return
@@ -1047,7 +1065,7 @@ func (e *EditorUI) handleDroppedFiles(paths []string) {
 }
 
 func (e *EditorUI) loadFile(filePath string, fromCompositor bool) {
-	if e.app == nil || strings.TrimSpace(filePath) == "" {
+	if e.app == nil || strings.TrimSpace(filePath) == "" || e.isBusy() {
 		return
 	}
 	doLoad := func() {
@@ -1453,6 +1471,8 @@ func (e *EditorUI) handleCornerClick(pt image.Point, custom bool) {
 				}
 				e.blackPoint = 0
 				e.whitePoint = 255
+				e.wholeBlackPoint = 0
+				e.wholeWhitePoint = 255
 				e.unsavedChanges = true
 				e.showStatus(res.Message)
 				e.flushPendingSave()
@@ -1498,6 +1518,8 @@ func (e *EditorUI) applyDrawDisc(cx, cy, radius int) {
 			e.canRecrop = true
 			e.blackPoint = 0
 			e.whitePoint = 255
+			e.wholeBlackPoint = 0
+			e.wholeWhitePoint = 255
 			e.discBlackPoint = 0
 			e.discWhitePoint = 255
 			e.unsavedChanges = true
@@ -1593,7 +1615,9 @@ func (e *EditorUI) commitDiscRotateDrag(angle float64) {
 			}
 			e.syncDiscResponse(res)
 			e.discLiveCommitted(live, discLivePose{angle: angle}, res)
-			e.unsavedChanges = true
+			if res != nil && (res.Changed || res.Preview != "") {
+				e.unsavedChanges = true
+			}
 		})
 	})
 }
@@ -1622,7 +1646,9 @@ func (e *EditorUI) commitDiscShiftDrag(dx, dy int) {
 			}
 			e.syncDiscResponse(res)
 			e.discLiveCommitted(live, discLivePose{shift: image.Pt(dx, dy)}, res)
-			e.unsavedChanges = true
+			if res != nil && (res.Changed || res.Preview != "") {
+				e.unsavedChanges = true
+			}
 		})
 	})
 }
@@ -1692,19 +1718,30 @@ func (e *EditorUI) handleDiscCutoutCommit(pct int) {
 }
 
 func (e *EditorUI) applyAddLine(start, end image.Point) {
-	if e.app == nil || !e.imageLoaded || e.linesProcessed || e.isBusy() {
+	if e.app == nil || !e.imageLoaded || e.linesProcessed || e.isBusy() || len(e.lines) >= 4 {
 		return
 	}
 	gen := e.transitionGen
 	e.lines = append(e.lines, lineI{X1: start.X, Y1: start.Y, X2: end.X, Y2: end.Y})
 	shouldProcess := len(e.lines) == 4
+	if shouldProcess {
+		e.loading = true
+		e.loadingMessage = "Applying line perspective…"
+	} else {
+		e.lineAddPending = true
+	}
 	e.runBackend(func() {
 		res, err := e.app.AddLine(LineAddRequest{X1: start.X, Y1: start.Y, X2: end.X, Y2: end.Y})
 		e.postUI(func() {
 			if e.transitionGen != gen {
 				return
 			}
+			e.lineAddPending = false
 			if err != nil {
+				if shouldProcess {
+					e.loading = false
+					e.loadingMessage = ""
+				}
 				if len(e.lines) > 0 {
 					e.lines = e.lines[:len(e.lines)-1]
 				}
@@ -1715,8 +1752,6 @@ func (e *EditorUI) applyAddLine(start, end image.Point) {
 				e.showStatus(res.Message)
 			}
 			if shouldProcess {
-				e.loading = true
-				e.loadingMessage = "Applying line perspective…"
 				e.runBackend(func() {
 					pRes, pErr := e.app.ProcessLines()
 					e.postUI(func() {
@@ -1726,7 +1761,7 @@ func (e *EditorUI) applyAddLine(start, end image.Point) {
 						e.loading = false
 						e.loadingMessage = ""
 						if pErr != nil {
-							if len(e.lines) == 4 {
+							if len(e.lines) >= 4 {
 								e.lines = e.lines[:3]
 							}
 							e.lineDragKind = "none"
@@ -1741,6 +1776,8 @@ func (e *EditorUI) applyAddLine(start, end image.Point) {
 						e.canRecrop = true
 						e.blackPoint = 0
 						e.whitePoint = 255
+						e.wholeBlackPoint = 0
+						e.wholeWhitePoint = 255
 						e.unsavedChanges = true
 						if pRes != nil {
 							e.setPreview(pRes.Preview)
@@ -1804,6 +1841,8 @@ func (e *EditorUI) handleNormalCrop() {
 			e.canRecrop = true
 			e.blackPoint = 0
 			e.whitePoint = 255
+			e.wholeBlackPoint = 0
+			e.wholeWhitePoint = 255
 			e.unsavedChanges = true
 			if res != nil {
 				e.setPreview(res.Preview)
@@ -1824,6 +1863,7 @@ func (e *EditorUI) handleSkipCrop() {
 	if e.app == nil || !e.imageLoaded || e.isBusy() {
 		return
 	}
+	hadPendingReset := e.pendingPostCropReset
 	gen := e.beginTransition()
 	e.normalRect = nil
 	e.selectedCornerPts = nil
@@ -1839,6 +1879,15 @@ func (e *EditorUI) handleSkipCrop() {
 	e.loadingMessage = "Skipping crop…"
 	e.runBackend(func() {
 		res, err := e.app.SkipCrop()
+		if err == nil && hadPendingReset && (res == nil || res.Preview == "") {
+			if clean, cErr := e.app.GetCleanPreview(); cErr == nil && clean != nil && clean.Preview != "" {
+				if res == nil {
+					res = clean
+				} else {
+					res.Preview = clean.Preview
+				}
+			}
+		}
 		e.postUI(func() {
 			if e.transitionGen != gen {
 				return
@@ -1849,10 +1898,19 @@ func (e *EditorUI) handleSkipCrop() {
 				e.showError(err)
 				return
 			}
+			e.pendingPostCropReset = false
+			if hadPendingReset {
+				e.mainViewport.Zoom = 1
+				e.mainViewport.FitWidth = 0
+				e.mainViewport.ScrollX = 0
+				e.mainViewport.ScrollY = 0
+			}
 			e.cropSkipped = true
 			e.canRecrop = true
 			e.blackPoint = 0
 			e.whitePoint = 255
+			e.wholeBlackPoint = 0
+			e.wholeWhitePoint = 255
 			e.discBlackPoint = 0
 			e.discWhitePoint = 255
 			e.detectedCornerPts = nil
@@ -1950,7 +2008,10 @@ func (e *EditorUI) handleResetAction() {
 	if e.app == nil || !e.imageLoaded || e.isBusy() {
 		return
 	}
-	hadPostCrop := e.canRecrop || e.cropSkipped || e.discActive || e.linesProcessed || e.cornerCount >= 4
+	hadPostCrop := e.pendingPostCropReset || e.canRecrop || e.cropSkipped || e.discActive || e.linesProcessed || e.cornerCount >= 4
+	if hadPostCrop {
+		e.pendingPostCropReset = true
+	}
 	gen := e.beginTransition()
 
 	// Synchronously clear shared post-crop, selection, and tool state across all modes.
@@ -1966,6 +2027,8 @@ func (e *EditorUI) handleResetAction() {
 	e.clearAdjustmentSelection()
 	e.blackPoint = 0
 	e.whitePoint = 255
+	e.wholeBlackPoint = 0
+	e.wholeWhitePoint = 255
 	e.discBlackPoint = 0
 	e.discWhitePoint = 255
 
@@ -1974,6 +2037,7 @@ func (e *EditorUI) handleResetAction() {
 			return
 		}
 		if err != nil {
+			e.pendingPostCropReset = false
 			e.showError(err)
 			return
 		}
@@ -2173,6 +2237,8 @@ func (e *EditorUI) handleHistory(redo bool) {
 			if res.HasHistoryFeatherSize {
 				e.featherSize = res.HistoryFeatherSize
 			}
+			e.wholeBlackPoint = 0
+			e.wholeWhitePoint = 255
 			e.discBlackPoint = 0
 			e.discWhitePoint = 255
 			if res.DiscRadius > 0 {
@@ -2255,6 +2321,8 @@ func (e *EditorUI) handleTrimBorders() {
 						if !e.discActive {
 							e.blackPoint = 0
 							e.whitePoint = 255
+							e.wholeBlackPoint = 0
+							e.wholeWhitePoint = 255
 						}
 					}
 					e.realImageDims = image.Pt(res.Width, res.Height)
@@ -2307,6 +2375,14 @@ func (e *EditorUI) handleAutoContrast() {
 							e.discBlackPoint = 0
 							e.discWhitePoint = 255
 						}
+					} else {
+						if sel == nil {
+							e.wholeBlackPoint = e.blackPoint
+							e.wholeWhitePoint = e.whitePoint
+						} else {
+							e.wholeBlackPoint = 0
+							e.wholeWhitePoint = 255
+						}
 					}
 				}
 				if res.DescreenReset {
@@ -2357,6 +2433,11 @@ func (e *EditorUI) handleDescreen() {
 			if !e.discActive {
 				e.blackPoint = 0
 				e.whitePoint = 255
+				e.wholeBlackPoint = 0
+				e.wholeWhitePoint = 255
+			} else if sel != nil {
+				e.blackPoint = 0
+				e.whitePoint = 255
 			}
 			e.invalidateDiscShiftLive()
 			e.unsavedChanges = true
@@ -2401,9 +2482,16 @@ func (e *EditorUI) handleDustRemoval() {
 				if res.DescreenReset {
 					e.useDescreenTool = false
 				}
-				if res.Changed && !e.discActive {
-					e.blackPoint = 0
-					e.whitePoint = 255
+				if res.Changed {
+					if !e.discActive {
+						e.blackPoint = 0
+						e.whitePoint = 255
+						e.wholeBlackPoint = 0
+						e.wholeWhitePoint = 255
+					} else if req.Selection != nil {
+						e.blackPoint = 0
+						e.whitePoint = 255
+					}
 				}
 				e.showStatus(res.Message)
 				if res.Changed {
@@ -2429,6 +2517,14 @@ func (e *EditorUI) handleLevelsCommit(black, white int) {
 		} else {
 			e.discBlackPoint = 0
 			e.discWhitePoint = 255
+		}
+	} else {
+		if sel == nil {
+			e.wholeBlackPoint = e.blackPoint
+			e.wholeWhitePoint = e.whitePoint
+		} else {
+			e.wholeBlackPoint = 0
+			e.wholeWhitePoint = 255
 		}
 	}
 	gen := e.transitionGen
@@ -2497,6 +2593,8 @@ func (e *EditorUI) handleResizeApply(w, h int) {
 			if !e.discActive {
 				e.blackPoint = 0
 				e.whitePoint = 255
+				e.wholeBlackPoint = 0
+				e.wholeWhitePoint = 255
 			}
 			e.unsavedChanges = true
 		})
@@ -2589,6 +2687,11 @@ func (e *EditorUI) onTouchupDone(ev touchUpDoneEvent) {
 	}
 	e.invalidateDiscShiftLive()
 	if !e.discActive {
+		e.blackPoint = 0
+		e.whitePoint = 255
+		e.wholeBlackPoint = 0
+		e.wholeWhitePoint = 255
+	} else if e.activeSelection() != nil {
 		e.blackPoint = 0
 		e.whitePoint = 255
 	}

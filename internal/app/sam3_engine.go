@@ -58,9 +58,9 @@ func (e *onnxSAM3Engine) Status() SAM3Status {
 	cfg := e.cfg
 	model := e.model
 	e.mu.Unlock()
-	loaded := model != nil
+	loaded := model != nil && model.Usable()
 	device := ""
-	if model != nil {
+	if loaded {
 		device = model.Device()
 	}
 
@@ -145,7 +145,14 @@ func (e *onnxSAM3Engine) Detect(ctx context.Context, img *image.NRGBA, prompts [
 	e.mu.Lock()
 	model := e.model
 	cfg := e.cfg
-	e.mu.Unlock()
+	if model != nil && !model.Usable() {
+		e.model = nil
+		e.mu.Unlock()
+		model.Close()
+		model = nil
+	} else {
+		e.mu.Unlock()
+	}
 	if model == nil {
 		m, err := sam3.Load(ctx, cfg, adaptSAM3Progress(progress))
 		if err != nil {
@@ -167,6 +174,14 @@ func (e *onnxSAM3Engine) Detect(ctx context.Context, img *image.NRGBA, prompts [
 	}
 	dets, err := model.Detect(ctx, img, sam3.DetectOptions{Prompts: prompts, Confidence: confidence}, adaptSAM3Progress(progress))
 	if err != nil {
+		if !model.Usable() {
+			e.mu.Lock()
+			if e.model == model {
+				e.model = nil
+			}
+			e.mu.Unlock()
+			model.Close()
+		}
 		return nil, err
 	}
 	out := make([]segment.Instance, len(dets))

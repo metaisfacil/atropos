@@ -413,7 +413,7 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 		if !e.sam3StatusLoaded && e.app != nil {
 			e.refreshSAM3Status()
 		}
-		sam3PrecEnabled := !e.sam3Detecting && !e.sam3Cropping
+		sam3PrecEnabled := !e.isBusy()
 		sam3HasCached := e.sam3Status.CachedBytes > 0 || e.sam3Status.Ready || e.sam3Status.OrientReady || e.sam3Status.Loaded
 		if o.btnDeleteSAM3.Clicked(gtx) && sam3PrecEnabled && sam3HasCached {
 			e.handleDeleteSAM3Models()

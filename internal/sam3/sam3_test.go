@@ -473,3 +473,24 @@ func TestModelDeviceNonBlockingWhileDetectMutexHeld(t *testing.T) {
 		t.Fatalf("final Device() = %q, want CPU", got)
 	}
 }
+
+func TestModelReleaseSessionsClearsUsableAndDevice(t *testing.T) {
+	m := &Model{}
+	m.setDeviceLocked("DirectML")
+	m.usable.Store(true)
+	if !m.Usable() || m.Device() != "DirectML" {
+		t.Fatalf("expected usable DirectML model before release, got usable=%v device=%q", m.Usable(), m.Device())
+	}
+
+	// Simulate failed GPU->CPU fallback tearing down sessions via releaseSessionsLocked.
+	m.mu.Lock()
+	m.releaseSessionsLocked()
+	m.mu.Unlock()
+
+	if m.Usable() {
+		t.Fatal("expected Usable() == false after releaseSessionsLocked")
+	}
+	if got := m.Device(); got != "" {
+		t.Fatalf("expected Device() == \"\" after releaseSessionsLocked, got %q", got)
+	}
+}

@@ -264,6 +264,7 @@ func (a *App) redrawDisc() (*ProcessResult, error) {
 		Preview:         preview,
 		Width:           resultBounds.Dx(),
 		Height:          resultBounds.Dy(),
+		Changed:         true,
 		UnmaskedPreview: a.discNoMaskPreview,
 		DiscCenterX:     a.discCenter.X,
 		DiscCenterY:     a.discCenter.Y,
@@ -274,6 +275,26 @@ func (a *App) redrawDisc() (*ProcessResult, error) {
 		DiscBgB:         int(a.bgColor.B),
 		DescreenReset:   descreenReset,
 	}, nil
+}
+
+func (a *App) currentDiscResult() *ProcessResult {
+	res := &ProcessResult{
+		Changed:         false,
+		UnmaskedPreview: a.discNoMaskPreview,
+		DiscCenterX:     a.discCenter.X,
+		DiscCenterY:     a.discCenter.Y,
+		DiscRadius:      a.discRadius,
+		DiscRotation:    a.rotationAngle,
+		DiscBgR:         int(a.bgColor.R),
+		DiscBgG:         int(a.bgColor.G),
+		DiscBgB:         int(a.bgColor.B),
+	}
+	if a.warpedImage != nil {
+		b := a.warpedImage.Bounds()
+		res.Width = b.Dx()
+		res.Height = b.Dy()
+	}
+	return res
 }
 
 // StraightEdgeRotate rotates the disc so that the reference edge drawn by the
@@ -306,8 +327,11 @@ func (a *App) RotateDisc(req DiscRotateRequest) (*ProcessResult, error) {
 	if a.discRadius <= 0 {
 		return nil, fmt.Errorf("no disc defined")
 	}
-	descreenReset := a.descreenResultImage != nil
 	turned := req.Angle != 0
+	if !turned && a.warpedImage != nil {
+		return a.currentDiscResult(), nil
+	}
+	descreenReset := a.descreenResultImage != nil
 	continuing := a.beginDiscHistoryStep(req.Nudge, turned)
 	a.rotationAngle += req.Angle
 	res, err := a.redrawDisc()
@@ -396,8 +420,11 @@ func (a *App) ShiftDisc(req ShiftDiscRequest) (*ProcessResult, error) {
 	next.Y = clamp(next.Y, minY, maxY)
 	// History captures the disc centre, so undo returns to the pre-shift
 	// crop rather than past the disc entirely.
-	descreenReset := a.descreenResultImage != nil
 	moved := next != a.discCenter
+	if !moved && a.warpedImage != nil {
+		return a.currentDiscResult(), nil
+	}
+	descreenReset := a.descreenResultImage != nil
 	continuing := a.beginDiscHistoryStep(req.Nudge, moved)
 	a.discCenter = next
 

@@ -790,4 +790,67 @@ func TestSAM3QueuedOpCancelledBeforeExecutionSkipped(t *testing.T) {
 	if delCalls != 1 {
 		t.Fatalf("deleteCalls = %d, want 1", delCalls)
 	}
+	if ui.loading || ui.sam3Cropping || ui.sam3Detecting {
+		t.Fatalf("expected busy/loading flags cleared after deleteSAM3Models, got loading=%v cropping=%v detecting=%v", ui.loading, ui.sam3Cropping, ui.sam3Detecting)
+	}
+}
+
+func TestSAM3DeleteBlockedDuringNonAutoRotateCropAndEscapeCancels(t *testing.T) {
+	sb := newStubBackend()
+	bb := &blockingSAM3Backend{
+		stubBackend:    sb,
+		statusResult:   SAM3Status{Ready: true, Loaded: true, OrientReady: true, Precision: "q8", Dir: "/cache/sam3", CachedBytes: 100},
+		detect1Entered: make(chan struct{}, 1),
+		detect1Release: make(chan struct{}),
+	}
+	ui := NewEditorUI(bb, nil, Config{AppVersion: "test"})
+	ui.syncJobs = true
+	ui.InitOnStartup()
+
+	scan := writeTestScanPNG(t, "sam3-esc-del.png", 320, 200)
+	ui.handleModeSwitch("sam3")
+	ui.loadFile(scan, false)
+	ui.syncJobs = false
+
+	// 1. Escape cancels active SAM3 detection even though isBusy() is true.
+	ui.startSAM3Detect(false)
+	select {
+	case <-bb.detect1Entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Detect to enter backend")
+	}
+	if !ui.isBusy() || !ui.sam3Detecting {
+		t.Fatalf("expected busy+detecting before Escape")
+	}
+	ui.handleEditorKeyDown(key.Event{Name: key.NameEscape, State: key.Press})
+	if ui.sam3Detecting || ui.isBusy() {
+		t.Fatalf("Escape failed to cancel active SAM3 detection: detecting=%v busy=%v", ui.sam3Detecting, ui.isBusy())
+	}
+
+	// 2. During non-auto-rotate SAM3Crop, handleDeleteSAM3Models is blocked and
+	// Escape cancels the crop cleanly without stranding loading=true.
+	ui.sam3AutoRotate = false
+	ui.sam3Objects = makeSAM3TestObjects(2)
+	ui.startSAM3Crop(0, false)
+	if !ui.loading || !ui.sam3Cropping {
+		t.Fatalf("expected loading=true and sam3Cropping=true during non-auto-rotate crop")
+	}
+	ui.handleDeleteSAM3Models()
+	if ui.confirmDialog != nil {
+		t.Fatalf("handleDeleteSAM3Models must not open confirm dialog while SAM3 crop is in flight")
+	}
+	ui.handleEditorKeyDown(key.Event{Name: key.NameEscape, State: key.Press})
+	if ui.loading || ui.sam3Cropping || ui.isBusy() {
+		t.Fatalf("Escape failed to cancel non-auto-rotate SAM3 crop: loading=%v cropping=%v busy=%v", ui.loading, ui.sam3Cropping, ui.isBusy())
+	}
+
+	close(bb.detect1Release)
+	barrier := make(chan struct{})
+	ui.runBackend(func() { close(barrier) })
+	select {
+	case <-barrier:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for backendWorker barrier")
+	}
+	ui.drainUIQueue()
 }

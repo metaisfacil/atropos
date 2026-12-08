@@ -910,3 +910,50 @@ func TestDiscAutoContrastTwiceAndAfterSetLevelsIsIdempotent(t *testing.T) {
 		t.Fatalf("AutoContrast after SetLevels used partial slider stretch: got (%d,%d), want (%d,%d)", res4.Black, res4.White, res3.Black, res3.White)
 	}
 }
+
+func TestDiscNoOpShiftAndZeroRotatePreserveState(t *testing.T) {
+	a := newTestApp(200, 200)
+	if _, err := a.DrawDisc(DiscDrawRequest{CenterX: 50, CenterY: 50, Radius: 50}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed redoStack, descreen state, and levelsBaseImage.
+	if _, err := a.ShiftDisc(ShiftDiscRequest{DX: 10, DY: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Undo(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.redoStack) == 0 {
+		t.Fatal("expected non-empty redoStack before clamped shift")
+	}
+	a.descreenResultImage = raster.CloneNRGBA(a.warpedImage)
+	a.levelsBaseImage = raster.CloneNRGBA(a.warpedImage)
+	origWarped := a.warpedImage
+	undoBefore := len(a.undoStack)
+	redoBefore := len(a.redoStack)
+
+	// Center is already clamped at minX=50; shifting left by -10 is a no-op.
+	res, err := a.ShiftDisc(ShiftDiscRequest{DX: -10, DY: 0, Nudge: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Changed || res.DescreenReset || res.Preview != "" {
+		t.Fatalf("clamped ShiftDisc should be no-op, got Changed=%v DescreenReset=%v Preview=%q", res.Changed, res.DescreenReset, res.Preview)
+	}
+	if a.warpedImage != origWarped || len(a.undoStack) != undoBefore || len(a.redoStack) != redoBefore || a.descreenResultImage == nil || a.levelsBaseImage == nil {
+		t.Fatalf("clamped ShiftDisc mutated state: sameWarped=%v undo=%d/%d redo=%d/%d descreen=%v levelsBase=%v",
+			a.warpedImage == origWarped, len(a.undoStack), undoBefore, len(a.redoStack), redoBefore, a.descreenResultImage != nil, a.levelsBaseImage != nil)
+	}
+
+	// Zero-angle RotateDisc is also a no-op.
+	res2, err := a.RotateDisc(DiscRotateRequest{Angle: 0, Nudge: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Changed || res2.DescreenReset || res2.Preview != "" {
+		t.Fatalf("zero RotateDisc should be no-op, got Changed=%v DescreenReset=%v Preview=%q", res2.Changed, res2.DescreenReset, res2.Preview)
+	}
+	if a.warpedImage != origWarped || len(a.undoStack) != undoBefore || len(a.redoStack) != redoBefore || a.descreenResultImage == nil || a.levelsBaseImage == nil {
+		t.Fatalf("zero RotateDisc mutated state")
+	}
+}

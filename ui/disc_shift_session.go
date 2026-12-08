@@ -102,7 +102,7 @@ func (e *EditorUI) startDiscLive(info viewportLayoutInfo) {
 	warmOK := warm != nil && e.discShiftWarmKey == key
 	if l := e.discShiftLive; l != nil {
 		matches := !l.stale && l.validSource == key.source && l.key.info == info
-		if l.showing || (matches && !(l.coverageLow() && warmOK)) {
+		if (l.showing && !l.stale) || (matches && !(l.coverageLow() && warmOK)) {
 			e.beginDiscLiveGesture(l)
 			return
 		}
@@ -306,7 +306,15 @@ func (e *EditorUI) updateDiscRotateDrag(gtx layout.Context, info viewportLayoutI
 // settleDiscShiftLive hides l once nothing is moving or pending and the
 // matching render is on screen.
 func (e *EditorUI) settleDiscShiftLive(l *discShiftLiveLayer) {
-	if l.dragging || l.pending > 0 || e.mainViewport.PresentedSource != l.validSource {
+	if l.dragging || l.pending > 0 {
+		return
+	}
+	if l.stale && e.mainViewport.PresentedSource != l.validSource {
+		e.clearDiscShiftLive()
+		e.invalidate()
+		return
+	}
+	if e.mainViewport.PresentedSource != l.validSource {
 		return
 	}
 	if l.showing {

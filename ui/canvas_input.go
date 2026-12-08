@@ -115,9 +115,17 @@ func computeDiscShift(
 		startCenter = discCenter
 	}
 	minCenterX := float64(discRadius)
-	maxCenterX := math.Max(minCenterX, float64(sourceDims.X-discRadius))
+	maxCenterX := float64(sourceDims.X - discRadius)
+	if minCenterX > maxCenterX {
+		minCenterX = 0
+		maxCenterX = float64(sourceDims.X)
+	}
 	minCenterY := float64(discRadius)
-	maxCenterY := math.Max(minCenterY, float64(sourceDims.Y-discRadius))
+	maxCenterY := float64(sourceDims.Y - discRadius)
+	if minCenterY > maxCenterY {
+		minCenterY = 0
+		maxCenterY = float64(sourceDims.Y)
+	}
 
 	clampedX := clampF64(float64(startCenter.X)+desiredImgDx, minCenterX, maxCenterX)
 	clampedY := clampF64(float64(startCenter.Y)+desiredImgDy, minCenterY, maxCenterY)
@@ -450,7 +458,11 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 			if e.adjustmentToolReady() {
 				gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
 				e.adjustmentDragKind = "draw"
+				hadAdj := e.adjustmentRect != nil
 				e.adjustmentRect = nil
+				if hadAdj {
+					e.resetLevelsSlidersForWholeImage()
+				}
 				e.adjustmentDragPending = true
 			} else if e.mode == "normal" && !e.useTouchupTool && !e.cropSkipped {
 				gtx.Execute(pointer.GrabCmd{Tag: &e.mainViewport.canvasTag, ID: pe.PointerID})
@@ -589,7 +601,7 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 		if e.mode == "disc" && e.discActive {
 			return
 		}
-		if e.mode == "line" && e.linesProcessed {
+		if e.mode == "line" && (e.linesProcessed || len(e.lines) >= 4) {
 			return
 		}
 
@@ -822,7 +834,11 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 
 		if e.adjustmentDragPending {
 			e.adjustmentDragPending = false
+			hadAdj := e.adjustmentRect != nil
 			e.adjustmentRect = nil
+			if hadAdj {
+				e.resetLevelsSlidersForWholeImage()
+			}
 			e.adjustmentDragKind = "none"
 			return
 		}
@@ -850,7 +866,11 @@ func (e *EditorUI) handleCanvasPointer(gtx layout.Context, info viewportLayoutIn
 					e.blackPoint = 0
 					e.whitePoint = 255
 				} else {
+					hadAdj := e.adjustmentRect != nil
 					e.adjustmentRect = nil
+					if hadAdj {
+						e.resetLevelsSlidersForWholeImage()
+					}
 				}
 			}
 			e.dragStart = nil

@@ -245,6 +245,9 @@ func (e *EditorUI) SetSAM3AutoDetect(enabled bool) {
 // "q8", "fp16", "fp32"), clears any cached detections from the previous quant,
 // and refreshes SAM3Status once the backend applies the change.
 func (e *EditorUI) SetSAM3Precision(prec string) {
+	if e.isBusy() {
+		return
+	}
 	prec = strings.ToLower(strings.TrimSpace(prec))
 	switch prec {
 	case "q4f16", "q8", "fp16", "fp32":
@@ -312,7 +315,7 @@ func (e *EditorUI) openSAM3ModelsFolder() {
 // handleDeleteSAM3Models prompts for confirmation and deletes locally cached
 // SAM3 models and runtime libraries.
 func (e *EditorUI) handleDeleteSAM3Models() {
-	if e.app == nil || e.sam3Detecting || e.sam3Cropping {
+	if e.app == nil || e.isBusy() {
 		return
 	}
 	e.optionsState.ddSAM3Precision.open = false
@@ -355,8 +358,16 @@ func (e *EditorUI) deleteSAM3Models() {
 	if e.app == nil {
 		return
 	}
+	wasCropping := e.sam3Cropping
 	e.sam3Gen++
 	e.cancelPendingSAM3Op()
+	e.sam3Detecting = false
+	e.sam3Cropping = false
+	e.sam3Progress = SAM3Progress{}
+	if wasCropping {
+		e.loading = false
+		e.loadingMessage = ""
+	}
 	e.app.CancelSAM3()
 	e.sam3Entry = nil
 	e.sam3Objects = nil
@@ -579,7 +590,11 @@ func (e *EditorUI) cancelSAM3() {
 		e.app.CancelSAM3()
 	}
 	if wasCropping {
-		e.showStatus("SAM3 auto-rotation cancelled")
+		if e.sam3AutoRotate {
+			e.showStatus("SAM3 auto-rotation cancelled")
+		} else {
+			e.showStatus("SAM3 crop cancelled")
+		}
 	} else {
 		e.showStatus("SAM3 detection cancelled")
 	}
@@ -642,12 +657,13 @@ func (e *EditorUI) startSAM3Crop(index int, allowDownload bool) {
 	e.sam3PickerOpen = false
 	e.sam3HoverIdx = -1
 	e.loading = true
+	e.sam3Cropping = true
 	if autoRotate {
-		e.sam3Cropping = true
 		e.sam3Progress = SAM3Progress{Active: true, Stage: "Auto-rotating object…"}
 		e.loadingMessage = "Auto-rotating object…"
 		e.showStatus("Auto-rotating and cropping object…")
 	} else {
+		e.sam3Progress = SAM3Progress{Active: true, Stage: "Cropping object…"}
 		e.loadingMessage = "Cropping object…"
 		e.showStatus("Cropping object…")
 	}
@@ -695,7 +711,11 @@ func (e *EditorUI) startSAM3Crop(index int, allowDownload bool) {
 			e.setSAM3Status(st)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
-					e.showStatus("SAM3 auto-rotation cancelled")
+					if autoRotate {
+						e.showStatus("SAM3 auto-rotation cancelled")
+					} else {
+						e.showStatus("SAM3 crop cancelled")
+					}
 					return
 				}
 				e.showError(err)
@@ -707,6 +727,8 @@ func (e *EditorUI) startSAM3Crop(index int, allowDownload bool) {
 			e.canRecrop = true
 			e.blackPoint = 0
 			e.whitePoint = 255
+			e.wholeBlackPoint = 0
+			e.wholeWhitePoint = 255
 			e.unsavedChanges = true
 			if res != nil {
 				e.setPreview(res.Preview)
