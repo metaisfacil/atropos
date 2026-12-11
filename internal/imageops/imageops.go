@@ -304,7 +304,56 @@ func ApplyCLAHE(src *image.Gray, clipLimit float64, tileSize int) *image.Gray {
 // ---- Perspective transform ----
 
 // PerspectiveTransform applies a 4-point perspective warp in pure Go.
+// Destination pixel centres are mapped through the inverse homography and
+// sampled bilinearly in pixel-centre space; samples that land outside src
+// replicate the nearest edge pixel ("edge clamp").
 func PerspectiveTransform(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW, outH int) *image.NRGBA {
+	dst, _ := perspectiveWarp(src, srcPts, dstPts, outW, outH, false)
+	return dst
+}
+
+// PerspectiveTransformWithMask is like PerspectiveTransform but additionally
+// returns an alpha mask flagging destination pixels whose source sample lies
+// outside src (255 = out of bounds). In-bounds pixels are identical to
+// PerspectiveTransform; flagged pixels hold the edge-clamped sample so a
+// caller that cannot fill them still gets a sensible result. The source
+// rectangle is treated in continuous edge space ([Min, Max] on each axis),
+// matching segment.CropRotated, so a warp whose quadrilateral lies within
+// the image flags nothing.
+func PerspectiveTransformWithMask(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW, outH int) (*image.NRGBA, *image.Alpha) {
+	return perspectiveWarp(src, srcPts, dstPts, outW, outH, true)
+}
+
+// oobEpsilon absorbs floating-point error in the inverse homography so a
+// destination pixel whose centre maps exactly onto the source border is not
+// spuriously flagged as out of bounds.
+const oobEpsilon = 1e-6
+
+func perspectiveWarp(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW, outH int, wantMask bool) (*image.NRGBA, *image.Alpha) {
+	if outW < 0 {
+		outW = 0
+	}
+	if outH < 0 {
+		outH = 0
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, outW, outH))
+	var oob *image.Alpha
+	if wantMask {
+		oob = image.NewAlpha(image.Rect(0, 0, outW, outH))
+	}
+	sb := src.Bounds()
+	if outW == 0 || outH == 0 {
+		return dst, oob
+	}
+	if sb.Empty() {
+		if oob != nil {
+			for i := range oob.Pix {
+				oob.Pix[i] = 255
+			}
+		}
+		return dst, oob
+	}
+
 	H := geometry.ComputeHomography(
 		[4][2]float64{
 			{float64(srcPts[0].X), float64(srcPts[0].Y)},
@@ -319,14 +368,11 @@ func PerspectiveTransform(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW,
 			{float64(dstPts[3].X), float64(dstPts[3].Y)},
 		},
 	)
-
 	Hinv := geometry.Invert3x3(H)
 
-	dst := image.NewNRGBA(image.Rect(0, 0, outW, outH))
-	sb := src.Bounds()
-	if sb.Empty() || outW <= 0 || outH <= 0 {
-		return dst
-	}
+	// Edge-space bounds for the OOB test, pixel-centre bounds for sampling.
+	edgeMinX, edgeMaxX := float64(sb.Min.X)-oobEpsilon, float64(sb.Max.X)+oobEpsilon
+	edgeMinY, edgeMaxY := float64(sb.Min.Y)-oobEpsilon, float64(sb.Max.Y)+oobEpsilon
 	minX, maxX := float64(sb.Min.X), float64(sb.Max.X-1)
 	minY, maxY := float64(sb.Min.Y), float64(sb.Max.Y-1)
 
@@ -334,33 +380,52 @@ func PerspectiveTransform(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW,
 	parallel.For(outH, nCPU, func(start, end int) {
 		for y := start; y < end; y++ {
 			dstRow := y * dst.Stride
+			maskRow := 0
+			if oob != nil {
+				maskRow = y * oob.Stride
+			}
 			for x := 0; x < outW; x++ {
 				dx, dy := float64(x)+0.5, float64(y)+0.5
 				w := Hinv[6]*dx + Hinv[7]*dy + Hinv[8]
 				if math.Abs(w) < 1e-12 {
+					if oob != nil {
+						oob.Pix[maskRow+x] = 255
+					}
 					continue
 				}
+				// Continuous edge-space source coordinates.
 				sx := (Hinv[0]*dx + Hinv[1]*dy + Hinv[2]) / w
 				sy := (Hinv[3]*dx + Hinv[4]*dy + Hinv[5]) / w
-
-				// Clamp coordinates before taking floor and bilinear weights so
-				// out-of-bounds pixels replicate edge pixels cleanly and 1px
-				// wide/tall sources never panic.
-				if sx < minX {
-					sx = minX
-				} else if sx > maxX {
-					sx = maxX
+				if math.IsNaN(sx) || math.IsNaN(sy) {
+					if oob != nil {
+						oob.Pix[maskRow+x] = 255
+					}
+					continue
 				}
-				if sy < minY {
-					sy = minY
-				} else if sy > maxY {
-					sy = maxY
+				if oob != nil && (sx < edgeMinX || sx > edgeMaxX || sy < edgeMinY || sy > edgeMaxY) {
+					oob.Pix[maskRow+x] = 255
 				}
 
-				ix0 := int(math.Floor(sx))
-				iy0 := int(math.Floor(sy))
-				ffx := sx - float64(ix0)
-				ffy := sy - float64(iy0)
+				// Edge space -> pixel-centre space, then clamp before taking
+				// floor and bilinear weights so out-of-bounds samples
+				// replicate edge pixels cleanly and 1px sources never panic.
+				fx := sx - 0.5
+				fy := sy - 0.5
+				if fx < minX {
+					fx = minX
+				} else if fx > maxX {
+					fx = maxX
+				}
+				if fy < minY {
+					fy = minY
+				} else if fy > maxY {
+					fy = maxY
+				}
+
+				ix0 := int(math.Floor(fx))
+				iy0 := int(math.Floor(fy))
+				ffx := fx - float64(ix0)
+				ffy := fy - float64(iy0)
 				ix1 := ix0 + 1
 				if ix1 >= sb.Max.X {
 					ix1 = sb.Max.X - 1
@@ -376,81 +441,11 @@ func PerspectiveTransform(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW,
 				si11 := (iy1-src.Rect.Min.Y)*src.Stride + (ix1-src.Rect.Min.X)*4
 				di := dstRow + x*4
 				for channel := 0; channel < 4; channel++ {
-					dst.Pix[di+channel] = raster.ClampByte(int(geometry.Bilinear(
+					dst.Pix[di+channel] = raster.ClampByte(int(math.Round(geometry.Bilinear(
 						float64(src.Pix[si00+channel]), float64(src.Pix[si10+channel]),
 						float64(src.Pix[si01+channel]), float64(src.Pix[si11+channel]),
 						ffx, ffy,
-					)))
-				}
-			}
-		}
-	})
-
-	return dst
-}
-
-// PerspectiveTransformWithMask is like PerspectiveTransform but instead of
-// clamping out-of-bounds source coordinates it leaves those destination pixels
-// transparent and records them in the returned alpha mask (255 = OOB).
-// Callers can then decide how to fill the masked region.
-func PerspectiveTransformWithMask(src *image.NRGBA, srcPts, dstPts [4]image.Point, outW, outH int) (*image.NRGBA, *image.Alpha) {
-	H := geometry.ComputeHomography(
-		[4][2]float64{
-			{float64(srcPts[0].X), float64(srcPts[0].Y)},
-			{float64(srcPts[1].X), float64(srcPts[1].Y)},
-			{float64(srcPts[2].X), float64(srcPts[2].Y)},
-			{float64(srcPts[3].X), float64(srcPts[3].Y)},
-		},
-		[4][2]float64{
-			{float64(dstPts[0].X), float64(dstPts[0].Y)},
-			{float64(dstPts[1].X), float64(dstPts[1].Y)},
-			{float64(dstPts[2].X), float64(dstPts[2].Y)},
-			{float64(dstPts[3].X), float64(dstPts[3].Y)},
-		},
-	)
-
-	Hinv := geometry.Invert3x3(H)
-
-	dst := image.NewNRGBA(image.Rect(0, 0, outW, outH))
-	oob := image.NewAlpha(image.Rect(0, 0, outW, outH))
-	sb := src.Bounds()
-
-	nCPU := goruntime.NumCPU()
-	parallel.For(outH, nCPU, func(start, end int) {
-		for y := start; y < end; y++ {
-			dstRow := y * dst.Stride
-			maskRow := y * oob.Stride
-			for x := 0; x < outW; x++ {
-				dx, dy := float64(x)+0.5, float64(y)+0.5
-				w := Hinv[6]*dx + Hinv[7]*dy + Hinv[8]
-				if math.Abs(w) < 1e-12 {
-					oob.Pix[maskRow+x] = 255
-					continue
-				}
-				sx := (Hinv[0]*dx + Hinv[1]*dy + Hinv[2]) / w
-				sy := (Hinv[3]*dx + Hinv[4]*dy + Hinv[5]) / w
-
-				ix0 := int(math.Floor(sx))
-				iy0 := int(math.Floor(sy))
-
-				// Mark pixel as out-of-bounds if bilinear neighbourhood is outside src.
-				if ix0 < sb.Min.X || ix0 > sb.Max.X-2 || iy0 < sb.Min.Y || iy0 > sb.Max.Y-2 {
-					oob.Pix[maskRow+x] = 255
-					continue
-				}
-
-				ffx := sx - float64(ix0)
-				ffy := sy - float64(iy0)
-
-				si := (iy0-src.Rect.Min.Y)*src.Stride + (ix0-src.Rect.Min.X)*4
-				siBottom := si + src.Stride
-				di := dstRow + x*4
-				for channel := 0; channel < 4; channel++ {
-					dst.Pix[di+channel] = raster.ClampByte(int(geometry.Bilinear(
-						float64(src.Pix[si+channel]), float64(src.Pix[si+4+channel]),
-						float64(src.Pix[siBottom+channel]), float64(src.Pix[siBottom+4+channel]),
-						ffx, ffy,
-					)))
+					))))
 				}
 			}
 		}

@@ -885,3 +885,57 @@ func TestPerspectiveTransformClampsOOBWithoutSawtoothAndHandles1pxSource(t *test
 		t.Fatalf("1px-tall warp got %v, want {11 22 33 255}", got)
 	}
 }
+
+// TestPerspectiveTransformWithMaskFlagsOnlyTrueOOB guards the warp
+// out-of-bounds fill: an in-image quadrilateral must flag nothing (previously
+// the last source column/row was always flagged, painting a fill-colour strip
+// along the right and bottom edges), true OOB margins must be flagged
+// symmetrically, and both warp variants must sample pixel centres exactly
+// (previously every pixel was shifted/blurred by half a pixel).
+func TestPerspectiveTransformWithMaskFlagsOnlyTrueOOB(t *testing.T) {
+	const w, h = 8, 6
+	src := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 30), G: uint8(y * 40), B: 7, A: 255})
+		}
+	}
+
+	full := [4]image.Point{{0, 0}, {w, 0}, {0, h}, {w, h}}
+	out, mask := PerspectiveTransformWithMask(src, full, full, w, h)
+	clamped := PerspectiveTransform(src, full, full, w, h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if mask.AlphaAt(x, y).A != 0 {
+				t.Fatalf("identity warp flagged (%d,%d) as out of bounds", x, y)
+			}
+			want := src.NRGBAAt(x, y)
+			if got := out.NRGBAAt(x, y); got != want {
+				t.Fatalf("masked identity warp (%d,%d) = %v, want %v", x, y, got, want)
+			}
+			if got := clamped.NRGBAAt(x, y); got != want {
+				t.Fatalf("clamped identity warp (%d,%d) = %v, want %v", x, y, got, want)
+			}
+		}
+	}
+
+	// Extend the quad 2px past the left and right edges and 1px past the
+	// top and bottom: exactly those margins must be flagged.
+	srcPts := [4]image.Point{{-2, -1}, {w + 2, -1}, {-2, h + 1}, {w + 2, h + 1}}
+	dstPts := [4]image.Point{{0, 0}, {w + 4, 0}, {0, h + 2}, {w + 4, h + 2}}
+	out2, mask2 := PerspectiveTransformWithMask(src, srcPts, dstPts, w+4, h+2)
+	clamped2 := PerspectiveTransform(src, srcPts, dstPts, w+4, h+2)
+	for y := 0; y < h+2; y++ {
+		for x := 0; x < w+4; x++ {
+			wantOOB := x < 2 || x >= w+2 || y < 1 || y >= h+1
+			if gotOOB := mask2.AlphaAt(x, y).A != 0; gotOOB != wantOOB {
+				t.Fatalf("partial warp (%d,%d) OOB=%v, want %v", x, y, gotOOB, wantOOB)
+			}
+			// Flagged pixels carry the edge-clamped sample, so an unfilled
+			// mask degrades to edge clamp rather than transparent holes.
+			if got, want := out2.NRGBAAt(x, y), clamped2.NRGBAAt(x, y); got != want {
+				t.Fatalf("partial warp (%d,%d) masked=%v clamped=%v, want equal", x, y, got, want)
+			}
+		}
+	}
+}
