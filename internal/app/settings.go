@@ -21,6 +21,7 @@ func settingsFilePath() (string, error) {
 func (a *App) applyBackendSettingsLocked(s AllSettings) {
 	a.touchupBackend = s.TouchupBackend
 	a.iopaintURL = s.IOPaintURL
+	a.patchMatchGradientBlend = s.PatchMatchGradientBlend
 	a.warpFillMode = s.WarpFillMode
 	if c, err := parseHexColor(s.WarpFillColor); err == nil {
 		a.warpFillColor = c
@@ -39,6 +40,7 @@ func (a *App) GetAllSettings() AllSettings {
 	defaults := AllSettings{
 		TouchupBackend:            a.touchupBackend,
 		IOPaintURL:                a.iopaintURL,
+		PatchMatchGradientBlend:   a.patchMatchGradientBlend,
 		WarpFillMode:              a.warpFillMode,
 		WarpFillColor:             fmt.Sprintf("#%02x%02x%02x", a.warpFillColor.R, a.warpFillColor.G, a.warpFillColor.B),
 		CropEdgePixels:            3,

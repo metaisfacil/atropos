@@ -26,9 +26,10 @@ type optionsModalState struct {
 	btnDone widget.Clickable
 
 	// Inpainting
-	radPatchMatch widget.Clickable
-	radIOPaint    widget.Clickable
-	iopaintURLIn  uiTextInput
+	radPatchMatch          widget.Clickable
+	radIOPaint             widget.Clickable
+	iopaintURLIn           uiTextInput
+	chkPatchMatchGradBlend widget.Clickable
 
 	// Fill & crop
 	radFillClamp    widget.Clickable
@@ -218,6 +219,12 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 			next.TouchupBackend = "iopaint"
 			e.saveSettings(next)
 		}
+		if o.chkPatchMatchGradBlend.Clicked(gtx) {
+			next := e.settings
+			next.PatchMatchGradientBlend = !e.settings.PatchMatchGradientBlend
+			e.saveSettings(next)
+		}
+		s = e.settings
 		backend := s.TouchupBackend
 		if backend == "" {
 			backend = "patchmatch"
@@ -250,6 +257,11 @@ func (o *optionsModalState) layoutTabBody(gtx layout.Context, e *EditorUI) layou
 				)
 			}),
 			mutedNote("When IOPaint fails or is unreachable, touch-up requests return an error rather than altering settings."),
+			sectionTitle("Inpainting Options"),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layoutCheckbox(gtx, e.th, &o.chkPatchMatchGradBlend, s.PatchMatchGradientBlend, "PatchMatch Gradient Blend", "", true)
+			}),
+			mutedNote("Blends PatchMatch fills in the gradient domain to reduce seams on smooth gradients and optical disc reflections. Disable for strict patch copying. Applies to Touch-up and Perspective outpainting."),
 		)
 
 	case "fill":

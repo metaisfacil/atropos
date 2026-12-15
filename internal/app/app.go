@@ -161,8 +161,9 @@ type App struct {
 	postSaveExit bool
 
 	// Touch-up backend settings
-	touchupBackend string // "patchmatch" or "iopaint"
-	iopaintURL     string
+	touchupBackend          string // "patchmatch" or "iopaint"
+	iopaintURL              string
+	patchMatchGradientBlend bool
 
 	// close flow state
 	closeConfirmed bool
@@ -217,8 +218,9 @@ func NewApp() *App {
 		clipboardReader:   readImageFromClipboard,
 		bgColor:           defaultDiscBgColor,
 		postDiscWhite:     255,
-		touchupBackend:    "patchmatch",
-		iopaintURL:        "http://127.0.0.1:8086/",
+		touchupBackend:          "patchmatch",
+		iopaintURL:              "http://127.0.0.1:8086/",
+		patchMatchGradientBlend: true,
 		warpFillMode:      "clamp",
 		warpFillColor:     color.NRGBA{R: 255, G: 255, B: 255, A: 255},
 		discCenterCutout:  true,

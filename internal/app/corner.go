@@ -12,6 +12,7 @@ import (
 	"atropos/internal/raster"
 
 	"atropos/internal/cornerdetect"
+	"atropos/internal/patchmatch"
 )
 
 // suggestCornerParams returns sensible detection defaults derived from image
@@ -418,7 +419,10 @@ func (a *App) applyWarpFillWith(
 	}
 
 	if a.warpFillMode == "outpaint" {
-		out, err := fillFn(ctx, img, oobMask, 9, 5)
+		a.touchupMu.Lock()
+		gradientBlend := a.patchMatchGradientBlend
+		a.touchupMu.Unlock()
+		out, err := fillFn(patchmatch.WithGradientBlend(ctx, gradientBlend), img, oobMask, 9, 5)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

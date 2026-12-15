@@ -593,11 +593,12 @@ func (a *App) startTouchup(requestID uint64, srcImg *image.NRGBA, mask *image.Al
 	generation := a.touchupGen
 	a.touchupCancel = cancel
 	backend := a.touchupBackend
+	gradientBlend := a.patchMatchGradientBlend
 	a.touchupMu.Unlock()
 
 	go func() {
 		outcome := "cancelled"
-		a.logf("TouchUpApply %d: starting fill, backend=%s (setup %s)", generation, backend, time.Since(operationStarted))
+		a.logf("TouchUpApply %d: starting fill, backend=%s gradientBlend=%v (setup %s)", generation, backend, gradientBlend, time.Since(operationStarted))
 		defer func() {
 			cancel()
 			a.touchupMu.Lock()
@@ -619,7 +620,7 @@ func (a *App) startTouchup(requestID uint64, srcImg *image.NRGBA, mask *image.Al
 		if backend == "iopaint" {
 			out, fillErr = a.iopaintFill(ctx, srcImg, mask)
 		} else {
-			out, fillErr = patchMatchChunkedFillLogged(ctx, srcImg, mask, patchSize, iterations, a.logf)
+			out, fillErr = patchMatchChunkedFillLogged(patchmatch.WithGradientBlend(ctx, gradientBlend), srcImg, mask, patchSize, iterations, a.logf)
 		}
 		a.logf("TouchUpApply %d: fill finished in %s (total %s), err=%v", generation, time.Since(phaseStarted), time.Since(operationStarted), fillErr)
 

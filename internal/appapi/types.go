@@ -473,8 +473,9 @@ type TouchUpPreviewPatch struct {
 // AllSettings is the complete set of user-facing persistent settings.
 type AllSettings struct {
 	// Touch-up
-	TouchupBackend string `json:"touchupBackend"`
-	IOPaintURL     string `json:"iopaintUrl"`
+	TouchupBackend          string `json:"touchupBackend"`
+	IOPaintURL              string `json:"iopaintUrl"`
+	PatchMatchGradientBlend bool   `json:"patchMatchGradientBlend"`
 	// Warp fill
 	WarpFillMode  string `json:"warpFillMode"`
 	WarpFillColor string `json:"warpFillColor"`

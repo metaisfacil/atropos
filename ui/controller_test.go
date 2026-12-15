@@ -58,6 +58,7 @@ func newStubBackend() *stubBackend {
 		settings: AllSettings{
 			TouchupBackend:            "patchmatch",
 			IOPaintURL:                "http://127.0.0.1:8086/",
+			PatchMatchGradientBlend:   true,
 			WarpFillMode:              "clamp",
 			WarpFillColor:             "#ffffff",
 			CropEdgePixels:            3,
@@ -3895,6 +3896,53 @@ func TestDetectCornersPassesUnscaledQualityLevel(t *testing.T) {
 		if ui.cornerEntry == nil || ui.cornerEntry.QualityLevel != qual {
 			t.Fatalf("qualityLevel=%d: cornerEntry.QualityLevel = %+v, want %d", qual, ui.cornerEntry, qual)
 		}
+	}
+}
+
+func TestOptionsPatchMatchGradientBlendToggle(t *testing.T) {
+	sb := newStubBackend()
+	ui := NewEditorUI(sb, nil, Config{AppVersion: "test"})
+	ui.SetSyncJobs(true)
+	ui.InitOnStartup()
+
+	if !ui.settings.PatchMatchGradientBlend {
+		t.Fatal("expected PatchMatchGradientBlend default true")
+	}
+
+	ui.optionsState.open(ui)
+	ui.optionsState.activeTab = "inpainting"
+
+	layoutFrame := func() {
+		var ops op.Ops
+		gtx := layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(900, 760)),
+			Now:         time.Now(),
+		}
+		ui.optionsState.layout(gtx, ui)
+	}
+
+	// Toggle off under PatchMatch backend.
+	ui.optionsState.chkPatchMatchGradBlend.Click()
+	layoutFrame()
+	if ui.settings.PatchMatchGradientBlend || sb.settings.PatchMatchGradientBlend {
+		t.Fatalf("expected PatchMatchGradientBlend=false after click, ui=%v backend=%v",
+			ui.settings.PatchMatchGradientBlend, sb.settings.PatchMatchGradientBlend)
+	}
+
+	// Switch touch-up backend to IOPaint and confirm gradient blend remains toggleable
+	// (it still applies to Perspective Warp PatchMatch outpainting).
+	ui.optionsState.radIOPaint.Click()
+	layoutFrame()
+	if sb.settings.TouchupBackend != "iopaint" {
+		t.Fatalf("TouchupBackend = %q, want iopaint", sb.settings.TouchupBackend)
+	}
+	ui.optionsState.chkPatchMatchGradBlend.Click()
+	layoutFrame()
+	if !ui.settings.PatchMatchGradientBlend || !sb.settings.PatchMatchGradientBlend {
+		t.Fatalf("expected PatchMatchGradientBlend=true after second click under iopaint, ui=%v backend=%v",
+			ui.settings.PatchMatchGradientBlend, sb.settings.PatchMatchGradientBlend)
 	}
 }
 

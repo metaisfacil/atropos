@@ -367,9 +367,18 @@ func patchMatchFillLocal(ctx context.Context, source *image.NRGBA, targetMask *i
 	if parent == nil {
 		return cloneNRGBA(source), nil
 	}
+	out := parent.working
+	if parent.level != nil && parent.level.w == w && parent.level.h == h && GradientBlendEnabled(ctx) {
+		cfg := defaultPoissonParams
+		cfg.enabled = true
+		var err error
+		out, err = synthesisPoissonBlend(ctx, parent.level, out, peel, cfg)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Restore unmasked pixels verbatim from source so the opaque synthesis seed
 	// never destroys the original alpha channel outside the mask.
-	out := parent.working
 	sb, ob, mb := source.Bounds(), out.Bounds(), targetMask.Bounds()
 	for y := 0; y < h; y++ {
 		srcRow := source.PixOffset(sb.Min.X, sb.Min.Y+y)
